@@ -484,6 +484,7 @@ Standard: `RPM_CALIBRATION_FACTOR = 1.0f` (nicht kalibriert)
 - [ ] Energie-Export-Funktionen (CSV, JSON)
 - [ ] Erweiterte Statistiken und Auswertungen
 - [ ] Push-Benachrichtigungen bei Warnungen
+- [ ] **Auto-Duty Schalter und Cycle Konfiguration prüfen** - Bericht: Konfigurationen lassen sich nicht ändern
 
 ## Lizenz
 
