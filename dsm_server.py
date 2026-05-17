@@ -11,6 +11,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import json
 import os
 import datetime
+import sys
 from urllib.parse import urlparse, parse_qs
 
 # Konfiguration
@@ -18,10 +19,33 @@ BASE_DIR = '/volume1/web/espcooler_data'
 SESSIONS_DIR = os.path.join(BASE_DIR, 'sessions')
 STATS_DIR = os.path.join(BASE_DIR, 'stats')
 PORT = 8080
+PID_FILE = '/tmp/espcooler_server.pid'
 
 # Verzeichnisse erstellen falls nicht vorhanden
 os.makedirs(SESSIONS_DIR, exist_ok=True)
 os.makedirs(STATS_DIR, exist_ok=True)
+
+# Anlaufschutz: Prüfen ob bereits eine Instanz läuft
+def check_single_instance():
+    if os.path.exists(PID_FILE):
+        try:
+            with open(PID_FILE, 'r') as f:
+                old_pid = int(f.read().strip())
+            # Prüfen ob Prozess noch läuft
+            try:
+                os.kill(old_pid, 0)  # Signal 0 prüft ob Prozess existiert
+                print(f'Server läuft bereits mit PID {old_pid}')
+                sys.exit(0)
+            except OSError:
+                # Prozess läuft nicht mehr, PID-File löschen
+                os.remove(PID_FILE)
+        except (ValueError, IOError):
+            pass
+    # PID-File erstellen
+    with open(PID_FILE, 'w') as f:
+        f.write(str(os.getpid()))
+
+check_single_instance()
 
 class APIHandler(BaseHTTPRequestHandler):
     def _set_headers(self, status=200):
@@ -47,15 +71,28 @@ class APIHandler(BaseHTTPRequestHandler):
                 self.wfile.write(json.dumps({'error': 'Invalid JSON'}).encode('utf-8'))
                 return
 
-            # Sessions speichern
+            # Sessions speichern (eine Datei pro Tag)
             if 'sessions' in data and isinstance(data['sessions'], list):
                 for session in data['sessions']:
                     timestamp = session.get('timestamp', 0)
                     dt = datetime.datetime.fromtimestamp(timestamp)
-                    filename = dt.strftime('%Y%m%d_%H%M%S') + '_session.json'
+                    date_str = dt.strftime('%Y-%m-%d')
+                    filename = date_str + '_sessions.json'
                     filepath = os.path.join(SESSIONS_DIR, filename)
-                    with open(filepath, 'w') as f:
-                        json.dump(session, f, indent=2)
+
+                    # Existierende Daten laden
+                    existing_sessions = []
+                    if os.path.exists(filepath):
+                        with open(filepath, 'r') as f:
+                            existing_sessions = json.load(f)
+
+                    # Duplikate überspringen (basierend auf Timestamp)
+                    existing_timestamps = {s.get('timestamp') for s in existing_sessions}
+                    if timestamp not in existing_timestamps:
+                        existing_sessions.append(session)
+                        # Speichern
+                        with open(filepath, 'w') as f:
+                            json.dump(existing_sessions, f, indent=2)
 
             # Stats speichern
             if 'stats' in data:
@@ -80,44 +117,65 @@ class APIHandler(BaseHTTPRequestHandler):
             action = params.get('action', [''])[0]
 
             if action == 'list' or action == '':
-                # Alle Sessions zurückgeben
+                # Nur Sessions von heute und letztem Tag zurückgeben, chronologisch sortiert
                 sessions = []
-                files = sorted(os.listdir(SESSIONS_DIR), reverse=True)
-                for filename in files:
-                    if filename.endswith('_session.json'):
-                        with open(os.path.join(SESSIONS_DIR, filename)) as f:
-                            sessions.append(json.load(f))
+                today = datetime.datetime.now().strftime('%Y-%m-%d')
+                yesterday = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+                relevant_dates = [yesterday, today]
+
+                for date_str in relevant_dates:
+                    filename = date_str + '_sessions.json'
+                    filepath = os.path.join(SESSIONS_DIR, filename)
+                    if os.path.exists(filepath):
+                        with open(filepath, 'r') as f:
+                            day_sessions = json.load(f)
+                            sessions.extend(day_sessions)
+
+                # Chronologisch sortieren (nach Timestamp)
+                sessions.sort(key=lambda x: x.get('timestamp', 0))
 
                 self._set_headers(200)
                 self.wfile.write(json.dumps({'sessions': sessions}).encode('utf-8'))
 
             elif action == 'stats':
-                # Alle Stats zurückgeben
-                stats = []
-                files = sorted(os.listdir(STATS_DIR), reverse=True)
-                for filename in files:
-                    if filename.endswith('_stats.json'):
-                        with open(os.path.join(STATS_DIR, filename)) as f:
-                            stats.append(json.load(f))
+                # Nur Stats von heute zurückgeben
+                date = datetime.datetime.now().strftime('%Y-%m-%d')
+                filename = date + '_stats.json'
+                filepath = os.path.join(STATS_DIR, filename)
+
+                stats = None
+                if os.path.exists(filepath):
+                    with open(filepath, 'r') as f:
+                        stats = json.load(f)
 
                 self._set_headers(200)
                 self.wfile.write(json.dumps({'stats': stats}).encode('utf-8'))
 
             elif action == 'all':
-                # Sessions + Stats zurückgeben
+                # Sessions von heute und letztem Tag + Stats von heute zurückgeben
                 sessions = []
-                files = sorted(os.listdir(SESSIONS_DIR), reverse=True)
-                for filename in files:
-                    if filename.endswith('_session.json'):
-                        with open(os.path.join(SESSIONS_DIR, filename)) as f:
-                            sessions.append(json.load(f))
+                today = datetime.datetime.now().strftime('%Y-%m-%d')
+                yesterday = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime('%Y-%m-%d')
+                relevant_dates = [yesterday, today]
 
-                stats = []
-                files = sorted(os.listdir(STATS_DIR), reverse=True)
-                for filename in files:
-                    if filename.endswith('_stats.json'):
-                        with open(os.path.join(STATS_DIR, filename)) as f:
-                            stats.append(json.load(f))
+                for date_str in relevant_dates:
+                    filename = date_str + '_sessions.json'
+                    filepath = os.path.join(SESSIONS_DIR, filename)
+                    if os.path.exists(filepath):
+                        with open(filepath, 'r') as f:
+                            day_sessions = json.load(f)
+                            sessions.extend(day_sessions)
+
+                # Chronologisch sortieren (nach Timestamp)
+                sessions.sort(key=lambda x: x.get('timestamp', 0))
+
+                # Stats von heute
+                stats = None
+                stats_filename = today + '_stats.json'
+                stats_filepath = os.path.join(STATS_DIR, stats_filename)
+                if os.path.exists(stats_filepath):
+                    with open(stats_filepath, 'r') as f:
+                        stats = json.load(f)
 
                 self._set_headers(200)
                 self.wfile.write(json.dumps({'sessions': sessions, 'stats': stats}).encode('utf-8'))

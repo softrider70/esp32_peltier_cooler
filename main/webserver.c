@@ -1,13 +1,15 @@
 #include "webserver.h"
 #include "config.h"
-#include "sensor.h"
-#include "fan.h"
-#include "peltier.h"
-#include "scheduler.h"
-#include "nvs_config.h"
 #include "wifi.h"
-#include "ota.h"
+#include "sensor.h"
+#include "peltier.h"
+#include "fan.h"
 #include "data_logger.h"
+#include "energy_tracker.h"
+#include "nvs_config.h"
+#include "scheduler.h"
+#include "ota.h"
+#include "dsm_uploader.h"
 #include "task_monitor.h"
 #include "energy_tracker.h"
 #include "esp_http_server.h"
@@ -455,12 +457,26 @@ static esp_err_t handler_api_wifi_reset(httpd_req_t *req) {
 // ===== Energy Data Handler =====
 static esp_err_t handler_api_energy(httpd_req_t *req) {
     ESP_LOGI(TAG, "Energy API called");
+    
+    // DSM-Daten herunterladen, falls verfügbar
+    if (dsm_uploader_is_enabled()) {
+        dsm_uploader_download();
+    }
+    
     uint16_t count = 0;
     const energy_session_t *sessions = energy_tracker_get_sessions(&count);
     
-    ESP_LOGI(TAG, "Energy API: got %d sessions", count);
+    ESP_LOGI(TAG, "Energy API: got %d local sessions", count);
     
-    // Build JSON array (10KB buffer for 10 sessions)
+    // DSM-Daten abrufen, falls verfügbar
+    const cJSON *dsm_sessions = NULL;
+    bool use_dsm_data = dsm_uploader_is_data_available();
+    if (use_dsm_data) {
+        dsm_sessions = dsm_uploader_get_sessions();
+        ESP_LOGI(TAG, "Energy API: DSM data available");
+    }
+    
+    // Build JSON array (10KB buffer)
     char *json_buf = malloc(10240);
     if (!json_buf) {
         ESP_LOGE(TAG, "Energy API: Out of memory");
@@ -472,7 +488,38 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
     
     bool first_session = true;
     
-    // Sessions durchlaufen und sortieren nach Timestamp (neueste zuerst)
+    // DSM-Daten zuerst (falls verfügbar und chronologisch sortiert)
+    if (use_dsm_data && dsm_sessions) {
+        cJSON *session = dsm_sessions->child;
+        while (session) {
+            if (!first_session) {
+                pos += snprintf(json_buf + pos, 10240 - pos, ",");
+            }
+            
+            pos += snprintf(json_buf + pos, 10240 - pos,
+                "{\"timestamp\":%lu,\"datetime\":\"%s\",\"duration_min\":%d,\"duration_formatted\":\"%02lu:%02lu:00\",\"start_temp\":%.1f,\"end_temp\":%.1f,\"energy_wh\":%.2f,\"min_temp\":%.1f,\"max_temp\":%.1f,\"pwm_period\":%d,\"auto_duty_enabled\":%s,\"ad_cycle_measured\":%.1f,\"source\":\"dsm\"}",
+                (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "timestamp")),
+                cJSON_GetStringValue(cJSON_GetObjectItem(session, "datetime")),
+                (int)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "duration_min")),
+                (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "duration_min")) / 60,
+                (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "duration_min")) % 60,
+                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "start_temp")),
+                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "end_temp")),
+                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "energy_wh")),
+                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "min_temp")),
+                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "max_temp")),
+                (int)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "pwm_period")),
+                cJSON_IsTrue(cJSON_GetObjectItem(session, "auto_duty_enabled")) ? "true" : "false",
+                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "ad_cycle_measured")));
+            
+            first_session = false;
+            session = session->next;
+        }
+    }
+    
+    // Lokale Sessions danach (nur wenn keine DSM-Daten verfügbar)
+    if (!use_dsm_data) {
+    // Sessions durchlaufen
     for (int i = 0; i < count; i++) {
         // Check buffer space
         if (pos > 10000) break;  // Safety limit
@@ -488,25 +535,29 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
         char datetime_str[32];
         strftime(datetime_str, sizeof(datetime_str), "%Y-%m-%d %H:%M:%S", &timeinfo);
         
+        if (!first_session) {
+            pos += snprintf(json_buf + pos, 10240 - pos, ",");
+        }
+        
         pos += snprintf(json_buf + pos, 10240 - pos,
-            "%s{\"timestamp\":%lu,\"datetime\":\"%s\",\"duration_min\":%d,\"duration_formatted\":\"%02lu:%02lu:00\",\"start_temp\":%.1f,\"end_temp\":%.1f,\"energy_wh\":%.2f,\"min_temp\":%.1f,\"max_temp\":%.1f,\"pwm_period\":%d,\"auto_duty_enabled\":%s,\"ad_cycle_measured\":%.1f}",
-            first_session ? "" : ",",
+            "{\"timestamp\":%lu,\"datetime\":\"%s\",\"duration_min\":%d,\"duration_formatted\":\"%02lu:%02lu:00\",\"start_temp\":%.1f,\"end_temp\":%.1f,\"energy_wh\":%.2f,\"min_temp\":%.1f,\"max_temp\":%.1f,\"pwm_period\":%d,\"auto_duty_enabled\":%s,\"ad_cycle_measured\":%.1f,\"source\":\"local\"}",
             sessions[i].timestamp,
             datetime_str,
             sessions[i].duration_min,
             hours, minutes,
-            sessions[i].start_temp / 10.0f,    // Start-Temperatur
-            sessions[i].end_temp / 10.0f,      // End-Temperatur
-            sessions[i].energy_wh / 100.0f,    // 0.01Wh Schritte zurück
-            sessions[i].min_temp / 10.0f,      // 0.1°C Schritte zurück
-            sessions[i].max_temp / 10.0f,      // 0.1°C Schritte zurück
+            sessions[i].start_temp / 10.0f,
+            sessions[i].end_temp / 10.0f,
+            sessions[i].energy_wh / 100.0f,
+            sessions[i].min_temp / 10.0f,
+            sessions[i].max_temp / 10.0f,
             sessions[i].pwm_period,
             sessions[i].auto_duty_enabled ? "true" : "false",
-            (float)sessions[i].auto_duty_cycle);   // Jetzt gemessener AD-Cycle als float
+            (float)sessions[i].auto_duty_cycle);
             
         first_session = false;
     }
-    
+    }
+
     snprintf(json_buf + pos, 10240 - pos, "]}");
     ESP_LOGI(TAG, "Energy API: sending JSON: %s", json_buf);
     
