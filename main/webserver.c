@@ -495,11 +495,11 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
             datetime_str,
             sessions[i].duration_min,
             hours, minutes,
-            sessions[i].end_temp / 10.0f,    // Start-Temperatur = End-Temperatur (vertauscht)
-            sessions[i].start_temp / 10.0f,  // End-Temperatur = Start-Temperatur (vertauscht)
-            sessions[i].energy_wh / 100.0f, // 0.01Wh Schritte zurück
-            sessions[i].min_temp / 10.0f,    // 0.1°C Schritte zurück
-            sessions[i].max_temp / 10.0f,    // 0.1°C Schritte zurück
+            sessions[i].start_temp / 10.0f,    // Start-Temperatur
+            sessions[i].end_temp / 10.0f,      // End-Temperatur
+            sessions[i].energy_wh / 100.0f,    // 0.01Wh Schritte zurück
+            sessions[i].min_temp / 10.0f,      // 0.1°C Schritte zurück
+            sessions[i].max_temp / 10.0f,      // 0.1°C Schritte zurück
             sessions[i].pwm_period,
             sessions[i].auto_duty_enabled ? "true" : "false",
             (float)sessions[i].auto_duty_cycle);   // Jetzt gemessener AD-Cycle als float

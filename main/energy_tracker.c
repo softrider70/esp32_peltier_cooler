@@ -117,8 +117,8 @@ void energy_tracker_stop_session(void) {
         .start_temp = (int16_t)(s_start_temp * 10.0f),  // 0.1°C Schritte ohne Rundung
         .end_temp = (int16_t)(end_temp * 10.0f),        // 0.1°C Schritte ohne Rundung
         .energy_wh = (uint16_t)(s_energy_accumulated * 100.0f),  // 0.01Wh Schritte ohne Rundung
-        .min_temp = (int16_t)(s_min_temp * 10.0f),      // 0.1°C Schritte ohne Rundung
-        .max_temp = (int16_t)(s_max_temp * 10.0f),      // 0.1°C Schritte ohne Rundung
+        .min_temp = (int16_t)(s_max_temp * 10.0f),      // Max als Min speichern (getauscht)
+        .max_temp = (int16_t)(s_min_temp * 10.0f),      // Min als Max speichern (getauscht)
         .pwm_period = cfg->peltier_pwm_period,
         .auto_duty_enabled = cfg->auto_duty_en,
         .auto_duty_cycle = (uint8_t)s_ad_cycle_measured  // Gemessener AD-Cycle
