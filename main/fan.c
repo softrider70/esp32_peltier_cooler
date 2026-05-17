@@ -232,7 +232,11 @@ void task_fan(void *pvParameters) {
 
         // ---- System inactive or no heatsink sensor: everything off ----
         // Peltier MUSS sofort ausgeschaltet werden bei inaktivem System
-        bool peltier_main_state = peltier_get_main_state();
+        bool peltier_main_state = false;  // Standard: inaktiv
+        if (active) {
+            peltier_main_state = peltier_get_main_state();  // Nur wenn aktiv
+        }
+        
         if (!active || !sd.heatsink_valid) {
             peltier_off();  // Peltier sofort ausschalten
             peltier_autoduty_stop();  // Auto-Duty stoppen
@@ -342,43 +346,62 @@ void task_fan(void *pvParameters) {
         // Track previous main state
         s_peltier_main_was_on = peltier_main_state;
 
-        // ---- Lüftersteuerung basierend auf Peltier-Hauptzustand ----
+        // ---- Lüftersteuerung: IMMER temperaturgesteuert (unabhängig von Peltier) ----
         float fan_output = 0.0f;
+        float fan_output_percent = 0.0f;
 
-        if (peltier_main_state) {
-            // Peltier-Hauptzustand ist AN → Lüfter regelt basierend auf Kühlblock-Temp
-            // Einfache P-Steuerung ohne Deadband oder Glättung
-            float error = sd.temp_heatsink - cfg->temp_heatsink_target;
-            float temp_diff_to_max = cfg->temp_heatsink_max - sd.temp_heatsink;
+        if (sd.heatsink_valid) {
+            // Sicherheits-Kaskade für Überhitzungsschutz (IMMER aktiv)
+            if (sd.temp_heatsink >= cfg->temp_heatsink_max) {
+                // Kritische Überhitzung → 100%
+                fan_output_percent = 100.0f;
+                ESP_LOGW(TAG, "SAFETY: Heatsink %.1f°C >= max %.1f°C → Fan 100%%", sd.temp_heatsink, cfg->temp_heatsink_max);
+            } else if (sd.temp_heatsink >= 48.0f) {
+                // Warnstufe 1 → 80%
+                fan_output_percent = 80.0f;
+                ESP_LOGW(TAG, "WARNING: Heatsink %.1f°C >= 48°C → Fan 80%%", sd.temp_heatsink);
+            } else if (sd.temp_heatsink >= 45.0f) {
+                // Warnstufe 2 → 60%
+                fan_output_percent = 60.0f;
+                ESP_LOGI(TAG, "Heatsink %.1f°C >= 45°C → Fan 60%%", sd.temp_heatsink);
+            } else if (sd.temp_heatsink >= 40.0f) {
+                // Warnstufe 3 → 50%
+                fan_output_percent = 50.0f;
+                ESP_LOGI(TAG, "Heatsink %.1f°C >= 40°C → Fan 50%%", sd.temp_heatsink);
+            } else if (peltier_main_state) {
+                // Normaler Betrieb mit Peltier AN → Temperaturgesteuerte Regelung
+                float error = sd.temp_heatsink - cfg->temp_heatsink_target;
+                float temp_diff_to_max = cfg->temp_heatsink_max - sd.temp_heatsink;
 
-            float fan_output_percent = 50.0f;  // Basis-Duty erhöht
+                fan_output_percent = 50.0f;  // Basis-Duty
 
-            // Bis 3 Grad unter max: Linear bis 70%
-            if (temp_diff_to_max > 3.0f) {
-                // Linearer Bereich: 50% + (error * 15%) pro °C (erhöhte Verstärkung)
-                fan_output_percent = 50.0f + (error * 15.0f);
-                if (fan_output_percent > 70.0f) fan_output_percent = 70.0f;
+                // Bis 3 Grad unter max: Linear bis 70%
+                if (temp_diff_to_max > 3.0f) {
+                    // Linearer Bereich: 50% + (error * 15%) pro °C
+                    fan_output_percent = 50.0f + (error * 15.0f);
+                    if (fan_output_percent > 70.0f) fan_output_percent = 70.0f;
+                } else {
+                    // Exponentieller Bereich bei Temperaturen nahe max
+                    float exp_factor = expf((3.0f - temp_diff_to_max) * 0.6f);
+                    fan_output_percent = 70.0f * exp_factor;
+                    if (fan_output_percent > 100.0f) fan_output_percent = 100.0f;
+                }
+
+                // Clamp zwischen 40% und 100%
+                if (fan_output_percent < 40.0f) fan_output_percent = 40.0f;
             } else {
-                // Exponentieller Bereich bei Temperaturen nahe max
-                // Exponentialfunktion: 70% * exp((3 - temp_diff) * 0.6)
-                float exp_factor = expf((3.0f - temp_diff_to_max) * 0.6f);
-                fan_output_percent = 70.0f * exp_factor;
-                if (fan_output_percent > 100.0f) fan_output_percent = 100.0f;
+                // Peltier AUS → Cooldown bis 30°C
+                if (sd.temp_heatsink > FAN_COOLDOWN_TEMP) {
+                    fan_output_percent = 40.0f;  // Cooldown-Duty
+                } else {
+                    fan_output_percent = 0.0f;  // Kühlblocktemp <= 30°C → Lüfter aus
+                }
             }
-
-            // Clamp zwischen 40% und 100% (Minimum erhöht)
-            if (fan_output_percent < 40.0f) fan_output_percent = 40.0f;
 
             fan_output = fan_output_percent * 2.55f;  // 0-100% → 0-255
         } else {
-            // Peltier-Hauptzustand ist AUS → Lüfter nachlaufen bis Kühlblocktemp <= 30°C
-            if (sd.heatsink_valid && sd.temp_heatsink > FAN_COOLDOWN_TEMP) {
-                // Cooldown-Phase
-                fan_output = FAN_COOLDOWN_DUTY;  // 40%
-            } else {
-                // Kühlblocktemp <= 30°C → Lüfter aus
-                fan_output = 0.0f;
-            }
+            // Sensor ungültig → Lüfter aus
+            fan_output = 0.0f;
         }
 
         // Clamp output
