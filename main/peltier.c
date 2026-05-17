@@ -164,10 +164,9 @@ void peltier_on(void) {
 }
 
 void peltier_off(void) {
-    if (s_pwm_enabled) {
-        // PWM aktiv → über Hauptzustand steuern
-        return;
-    }
+    // PWM deaktivieren und GPIO sofort ausschalten
+    s_pwm_enabled = false;
+    s_main_state = false;
     gpio_set_level(GPIO_PELTIER, 0);
     s_is_on = false;
 }
