@@ -1,7 +1,7 @@
 #pragma once
 
 // ===== Build Information =====
-#define BUILD_NUMBER        358     // Build counter - increment with each flash
+#define BUILD_NUMBER        359     // Build counter - increment with each flash
 
 // ===== GPIO Configuration (ESP32-D Board D2-D35) =====
 #define GPIO_FAN_PWM        5       // Noctua 4-pin PWM signal (D5/GPIO5)
@@ -87,7 +87,7 @@
 #define NVS_KEY_SCHED_SA_OFF "sched_sa_off"
 #define NVS_KEY_SCHED_SO_ON  "sched_so_on"
 #define NVS_KEY_SCHED_SO_OFF "sched_so_off"
-#define NVS_KEY_DATA_LOG_INTERVAL "data_log_interval"
+#define NVS_KEY_DATA_LOG_INTERVAL "data_log_int"
 #define NVS_KEY_PELTIER_PWM_PERIOD "pwm_period"
 #define NVS_KEY_PELTIER_PWM_DUTY   "pwm_duty"
 #define NVS_KEY_GRAPH_DATA         "graph_data"
