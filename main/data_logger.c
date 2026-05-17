@@ -74,8 +74,17 @@ void task_data_logger(void *pvParameters) {
 }
 
 const data_point_t* data_logger_get_data(uint16_t *count) {
+    // Statischer Puffer für sortierte Daten
+    static data_point_t s_sorted_buffer[DATA_POINTS_MAX];
+    
+    // Daten chronologisch sortieren: von s_ring_index bis Ende, dann von Anfang bis s_ring_index-1
+    for (int i = 0; i < DATA_POINTS_MAX; i++) {
+        int src_index = (s_ring_index + i) % DATA_POINTS_MAX;
+        s_sorted_buffer[i] = s_ring_buffer[src_index];
+    }
+    
     *count = DATA_POINTS_MAX;
-    return s_ring_buffer;
+    return s_sorted_buffer;
 }
 
 data_point_t data_logger_get_latest(void) {
