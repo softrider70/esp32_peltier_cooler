@@ -176,7 +176,7 @@ main/
 ├── config.h        GPIOs, Defaults, NVS-Keys, Task-Konfig
 ├── sensor.c/.h     DS18B20 OneWire Bit-Bang + CRC8
 ├── pid.c/.h        PID-Regler mit Anti-Windup
-├── peltier.c/.h    Digitaler GPIO-Schalter fuer MOSFET
+├── peltier.c/.h    Digitaler GPIO-Schalter fuer MOSFET (PWM + Auto-Duty)
 ├── fan.c/.h        Noctua 25kHz LEDC-PWM + PID-Task
 ├── wifi.c/.h       STA-Verbindung mit AP-Fallback
 ├── webserver.c/.h  HTTP-Server + Captive-DNS
@@ -185,6 +185,7 @@ main/
 ├── energy_tracker.c/.h  Peltier-Kühlsitzungen Tracking (Ringbuffer, NVS)
 ├── data_logger.c/.h  Temperatur-Logger mit Ringbuffer
 ├── task_monitor.c/.h  FreeRTOS Task-Status
+├── dsm_uploader.c/.h  DSM-Upload/Download für Langzeit-Archivierung
 ├── ota.c/.h       Over-The-Air Firmware Updates
 ├── index.html      Monitor-Webseite (Dark Theme, Live-Refresh)
 └── captive.html    WiFi-Setup Captive Portal
@@ -195,11 +196,12 @@ main/
 **Funktion:** Verfolgt Peltier-Kühlsitzungen mit detaillierten Verbrauchsdaten
 
 **Features:**
-- Ringbuffer mit 50 Sitzungen (neueste zuerst)
+- Ringbuffer mit 10 Sitzungen (neueste zuerst)
 - Persistente Speicherung in NVS
 - Session-Tracking bei Hauptschalter-Wechsel
 - Energieberechnung mit PWM-Duty-Cycle
 - API-Endpunkt `/api/energy` für Webinterface
+- DSM-Download-Funktion für Langzeit-Archivierung
 
 **Session-Definition:**
 - **Start:** Peltier Hauptschalter wird AN
@@ -207,9 +209,36 @@ main/
 - **Daten:** Dauer, Start/End-Temperatur, Energieverbrauch (Wh)
 
 **NVS-Speicherung:**
-- `energy_sessions`: Blob mit 50 energy_session_t Strukturen
-- `energy_index`: uint8_t mit aktuellem Schreibindex (0-49)
+- `energy_sessions`: Blob mit 10 energy_session_t Strukturen
+- `energy_index`: uint8_t mit aktuellem Schreibindex (0-9)
 - Zirkuläres Überschreiben bei vollem Buffer
+
+### DSM Integration (Synology DS918+)
+
+**Funktion:** Langzeit-Archivierung von Energie-Verbrauchsdaten auf Synology DSM
+
+**Architektur:**
+- ESP32 → HTTP POST → DSM (Upload)
+- DSM → HTTP GET → ESP32 (Download)
+
+**Trigger:**
+- Beim Peltier-Ausschalten (wie NVS-Save-Trigger)
+
+**Daten:**
+- Energie-Sessions (Ringbuffer mit 10 Sessions)
+- Stats (Gesamtergieverbrauch)
+
+**DSM-Server:**
+- IP: 192.168.1.10:8080
+- Endpoint: `/espcooler_data/api.php`
+- POST: Sessions in Tagesdateien speichern (`YYYY-MM-DD_sessions.json`)
+- GET: Chronologisch sortierte Daten zurückgeben (nur letzter Tag + heute)
+- Stats: Nur von heute zurückgeben
+
+**Fehlerbehandlung:**
+- Stille ignorieren bei DSM offline
+- Beim nächsten Trigger erneut versuchen
+- Timeout: 5 Sekunden
 
 ## Webinterface
 
@@ -218,9 +247,12 @@ main/
 - Live-Anzeige: Innenraum-Temperatur, Kuehlblock-Temperatur, Luefter-%, Luefter-RPM, Peltier AN/AUS, Notmodus-Status, PWM Duty, PWM Step, Aktuelle Leistung (W)
 - Einstellbar: Temperatur-Schwellen (on/off/max), PWM-Parameter (Period, Duty), Auto-Duty (Hauptschalter, Zyklus), Zeitfenster (7-Tage-Tabelle mit Stundenwerten)
 - Energiedaten: Gesamt, Heute, Woche, Monat (Wh) mit Kostenberechnung (€)
-- **Verbrauchsdaten-Tab**: Detaillierte Tabelle mit 50 Peltier-Kühlsitzungen
+- **Verbrauchsdaten-Tab**: Detaillierte Tabelle mit 10 Peltier-Kühlsitzungen
   - Dauer, Start/End-Temperatur, Energieverbrauch pro Sitzung
   - Sortiert nach Datum (neueste zuerst)
+  - DSM-Daten werden angezeigt, wenn Download erfolgreich
+  - Lokale Daten werden angezeigt, wenn keine DSM-Daten verfügbar
+  - Source-Tag: "dsm" oder "local" im JSON
   - Automatisches Refresh alle 10 Sekunden
 - WiFi-Reset: Rot markierter Button zum Löschen der WiFi-Credentials und Starten des AP-Modus
 - Auto-Refresh alle 3 Sekunden
@@ -304,8 +336,23 @@ Alle Einstellungen werden im Non-Volatile Storage (NVS) des ESP32 gespeichert un
 | Letztes Datum | `last_date` | 0 | Zuletzt gespeichertes Datum (YYYYMMDD) |
 | Letzte Woche | `last_week` | 0 | Zuletzt gespeicherte Kalenderwoche (0-53) |
 | Letzter Monat | `last_month` | 0 | Zuletzt gespeicherter Monat (0-11) |
-| Energy Sessions | `energy_sessions` | (Blob) | 50 Peltier-Kühlsitzungen (Ringbuffer) |
-| Energy Index | `energy_index` | 0 | Schreibindex für Ringbuffer (0-49) |
+| Energy Sessions | `energy_sessions` | (Blob) | 10 Peltier-Kühlsitzungen (Ringbuffer) |
+| Energy Index | `energy_index` | 0 | Schreibindex für Ringbuffer (0-9) |
+
+## Nicht verwendete API-Endpunkte und Funktionen
+
+**Nicht verwendete API-Endpunkte (für Debugging/zukünftige Funktionen):**
+- `/api/tasks` (GET) - Task-Monitoring (CPU, Stack, etc.) - ca. 130-260 Bytes
+- `/api/nvs_save` (POST) - Manuelles NVS-Speichern - ca. 28-56 Bytes
+- `/api/logs` (GET) - Log-Abfrage (war in Build 252 deaktiviert) - ca. 68-136 Bytes
+
+**Verwaiste Funktionen (für zukünftige Funktionen):**
+- `data_logger_get_latest()` - Gibt den letzten Datenpunkt zurück - ca. 40-80 Bytes
+- `webserver_stop_captive_dns()` - Stoppt den Captive-DNS-Server - ca. 20-40 Bytes
+
+**Insgesamt:** ca. 300-680 Bytes (0.1% des Flash-Speicherts)
+
+**Hinweis:** Diese Endpunkte und Funktionen sind für Debugging und zukünftige Funktionen gedacht. Sie können entfernt werden, wenn nicht benötigt.
 
 ## NVS-Schreibzugriffe
 
@@ -332,6 +379,24 @@ Der Non-Volatile Storage (NVS) wird bei folgenden Aktionen beschrieben:
 - Schwellenwert von 0.1 Wh reduziert Schreibzugriffe um Faktor 10
 
 ## Build & Flash
+
+### Aktuelle Build-Nummer: 361
+
+### Letzte Änderungen (Build 360-361):
+
+**Build 360: DSM-Download im ESP32, DSM-Server für Tagesdateien optimiert**
+- DSM-Download-Funktion im ESP32 implementiert
+- DSM-Server: Eine Datei pro Tag für Sessions (`YYYY-MM-DD_sessions.json`)
+- DSM-Server: Chronologisch sortierte Daten zurückgeben (nur letzter Tag + heute)
+- DSM-Server: Deduplizierung von Sessions (basierend auf Timestamp)
+- Webserver: DSM-Daten mit lokalen Daten zusammenführen
+- Webserver: DSM-Daten nur anzeigen, wenn Download erfolgreich
+- Memory korrigiert: DSM SSH User (windsurf → ds918admin)
+
+**Build 361: peltier_off() Bugfix**
+- Bug behoben: peltier_off() ignorierte PWM-aktiv
+- Lösung: PWM deaktivieren und GPIO sofort ausschalten
+- Problem: Scheduler inaktiv → Lüfter 40%, Peltier bleibt an (Überhitzungsgefahr)
 
 ### ESP-IDF Umgebung aktivieren (Windows)
 
