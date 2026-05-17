@@ -12,13 +12,22 @@ static const char *TAG = "scheduler";
 static bool s_active = false;
 static bool s_time_synced = false;
 
+// NTP-Callback für Status-Updates
+static void time_sync_notification_cb(struct timeval *tv) {
+    s_time_synced = true;
+    ESP_LOGI(TAG, "NTP time synchronized: %ld.%06ld UTC", tv->tv_sec, tv->tv_usec);
+}
+
 void scheduler_init(void) {
-    // Configure SNTP for time sync
+    // Configure SNTP for time sync mit mehreren Servern (Fallback)
     esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
-    esp_sntp_setservername(0, "pool.ntp.org");
+    esp_sntp_setservername(0, "pool.ntp.org");      // Primary
+    esp_sntp_setservername(1, "time.google.com");   // Fallback 1
+    esp_sntp_setservername(2, "time.cloudflare.com"); // Fallback 2
+    esp_sntp_set_time_sync_notification_cb(time_sync_notification_cb);
     esp_sntp_init();
 
-    ESP_LOGI(TAG, "SNTP initialized, waiting for time sync");
+    ESP_LOGI(TAG, "SNTP initialized with multiple servers, waiting for time sync");
 }
 
 static bool check_time_window(void) {
