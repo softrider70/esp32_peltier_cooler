@@ -142,6 +142,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 </table>
 </div>
 <p style="font-size:.7rem;color:#888;margin-top:.5rem">10 neueste Sitzungen, neueste zuerst</p>
+<button type="button" onclick="clearEnergyData()" style="background:#e94560;color:#fff;border:none;padding:.5rem 1rem;border-radius:.3rem;cursor:pointer;font-size:.7rem;margin-top:.5rem">Lokale Verbrauchsdaten löschen (NVS)</button>
 </div>
 </div>
 
@@ -433,6 +434,18 @@ row.innerHTML='<td>'+session.datetime+'</td><td>'+session.duration_formatted+'</
 tbody.appendChild(row);
 });
 }).catch(e=>{console.error('Energy data error:',e);document.getElementById('energy_table_body').innerHTML='<tr><td colspan="9">Fehler beim Laden</td></tr>'});
+}
+
+function clearEnergyData(){
+if(!confirm('Möchtest du wirklich alle lokalen Verbrauchsdaten (NVS) löschen? DSM-Daten bleiben erhalten.'))return;
+fetch('/api/energy/clear',{method:'POST'}).then(r=>r.json()).then(d=>{
+if(d.status==='ok'){
+alert('Lokale Verbrauchsdaten gelöscht');
+loadEnergyData();
+}else{
+alert('Fehler: '+d.msg);
+}
+}).catch(e=>{alert('Fehler: '+e)});
 }
 
 function pollOta(){
