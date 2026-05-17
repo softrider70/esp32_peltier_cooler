@@ -474,9 +474,6 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
     
     // Sessions durchlaufen und sortieren nach Timestamp (neueste zuerst)
     for (int i = 0; i < count; i++) {
-        // Skip sessions with zero timestamp (uninitialized)
-        if (sessions[i].timestamp == 0) continue;
-        
         // Check buffer space
         if (pos > 10000) break;  // Safety limit
         
