@@ -231,6 +231,8 @@ main/
 **DSM-Server:**
 - IP: 192.168.1.10:8080
 - Endpoint: `/espcooler_data/api.php`
+- Server-Datei: `server.py` (nicht umbenennen!)
+- Start-Skript: `start_server.sh` (wird vom DSM-Scheduler ausgeführt)
 - POST: Sessions in Tagesdateien speichern (`YYYY-MM-DD_sessions.json`)
 - GET: Chronologisch sortierte Daten zurückgeben (nur letzter Tag + heute)
 - Stats: Nur von heute zurückgeben
