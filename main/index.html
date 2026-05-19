@@ -428,6 +428,25 @@ if(d.sessions.length===0){
 tbody.innerHTML='<tr><td colspan="9">Keine Sitzungen vorhanden</td></tr>';
 return;
 }
+// Datenquelle ermitteln
+var dataSource = 'local';
+if(d.sessions.length > 0 && d.sessions[0].source === 'dsm') {
+dataSource = 'dsm';
+}
+var sourceText = dataSource === 'dsm' ? 'DSM (Synology)' : 'Lokal (NVS)';
+var sourceColor = dataSource === 'dsm' ? '#00ff00' : '#ff9900';
+// Hinweis über Datenquelle
+var sourceHint = document.getElementById('data_source_hint');
+if(!sourceHint) {
+sourceHint = document.createElement('p');
+sourceHint.id = 'data_source_hint';
+sourceHint.style.fontSize = '.7rem';
+sourceHint.style.marginTop = '.3rem';
+sourceHint.style.color = sourceColor;
+sourceHint.style.fontWeight = 'bold';
+document.querySelector('#tab-energy .card h2').appendChild(sourceHint);
+}
+sourceHint.textContent = 'Datenquelle: ' + sourceText;
 d.sessions.forEach(function(session){
 var row=document.createElement('tr');
 var autoDutyText = session.auto_duty_enabled ? session.ad_cycle_measured.toFixed(1)+'%' : 'aus';
