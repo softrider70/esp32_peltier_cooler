@@ -297,6 +297,41 @@ void nvs_config_reset_energy(void) {
     nvs_config_save_energy();
 }
 
+void nvs_config_set_u8(const char *key, uint8_t value) {
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to open NVS for set_u8: %s", esp_err_to_name(err));
+        return;
+    }
+    
+    err = nvs_set_u8(handle, key, value);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set u8 %s: %s", key, esp_err_to_name(err));
+    } else {
+        nvs_commit(handle);
+    }
+    
+    nvs_close(handle);
+}
+
+uint8_t nvs_config_get_u8(const char *key, uint8_t default_value) {
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        return default_value;
+    }
+    
+    uint8_t value = default_value;
+    err = nvs_get_u8(handle, key, &value);
+    if (err != ESP_OK) {
+        value = default_value;
+    }
+    
+    nvs_close(handle);
+    return value;
+}
+
 void nvs_config_factory_reset(void) {
     ESP_LOGI(TAG, "Factory reset: Erasing NVS namespace");
     

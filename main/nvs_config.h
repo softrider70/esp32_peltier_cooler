@@ -52,5 +52,11 @@ void nvs_config_save_energy(void);
 // Reset energy data
 void nvs_config_reset_energy(void);
 
+// Set uint8_t value in NVS
+void nvs_config_set_u8(const char *key, uint8_t value);
+
+// Get uint8_t value from NVS
+uint8_t nvs_config_get_u8(const char *key, uint8_t default_value);
+
 // Factory reset: Erase all NVS data and restore defaults
 void nvs_config_factory_reset(void);
