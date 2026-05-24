@@ -1,7 +1,7 @@
 #pragma once
 
 // ===== Build Information =====
-#define BUILD_NUMBER        390     // Build counter - increment with each flash
+#define BUILD_NUMBER        391     // Build counter - increment with each flash
 
 // ===== GPIO Configuration (ESP32-D Board D2-D35) =====
 #define GPIO_FAN_PWM        5       // Noctua 4-pin PWM signal (D5/GPIO5)
@@ -104,9 +104,9 @@
 #define TASK_PRIO_WIFI       3
 
 // ===== Task Stack Sizes =====
-#define TASK_STACK_SENSOR    4096
-#define TASK_STACK_FAN       3072
-#define TASK_STACK_PELTIER   3072
-#define TASK_STACK_SCHEDULER 3072
-#define TASK_STACK_WEBSERVER 8192
-#define TASK_STACK_WIFI      4096
+#define TASK_STACK_SENSOR    6144
+#define TASK_STACK_FAN       4096
+#define TASK_STACK_PELTIER   4096
+#define TASK_STACK_SCHEDULER 4096
+#define TASK_STACK_WEBSERVER 12288
+#define TASK_STACK_WIFI      6144
