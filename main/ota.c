@@ -1,6 +1,5 @@
 #include "ota.h"
 #include "config.h"
-#include "energy_tracker.h"
 #include "esp_ota_ops.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -248,10 +247,6 @@ void ota_start_update(const char *url) {
     if (s_status == OTA_IN_PROGRESS) {
         return;  // Already running
     }
-
-    // Energie-Sessions vor OTA in NVS speichern
-    ESP_LOGI(TAG, "Saving energy sessions to NVS before OTA");
-    energy_tracker_save_to_nvs();
 
     // Use stored URL if none provided
     const char *target = (url && strlen(url) > 0) ? url : s_ota_url;
