@@ -7,7 +7,6 @@
 #include "webserver.h"
 #include "scheduler.h"
 #include "energy_tracker.h"
-#include "dsm_uploader.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -189,9 +188,6 @@ void app_main(void) {
     // 6.5. Initialize task monitor
     task_monitor_init();
     task_monitor_start();
-
-    // 6.6. Initialize DSM uploader
-    dsm_uploader_init();
 
     // 5. Start OTA task
     ota_init();

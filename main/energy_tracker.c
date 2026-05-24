@@ -2,7 +2,6 @@
 #include "config.h"
 #include "sensor.h"
 #include "nvs_config.h"
-#include "dsm_uploader.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -140,9 +139,6 @@ void energy_tracker_stop_session(void) {
     
     // In NVS speichern
     energy_tracker_save_to_nvs();
-    
-    // Asynchron zu DSM hochladen
-    dsm_upload_sessions_async();
 }
 
 void energy_tracker_update_energy(float pwm_duty_percent) {
