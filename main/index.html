@@ -100,6 +100,12 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <div class="row"><label>Zeit:</label><span id="st_time">--</span></div>
 <div class="row"><label>Betrieb:</label><span id="st_active">--</span></div>
 </div>
+<div class="card">
+<h2>Speicher</h2>
+<div class="row"><label>Free Heap:</label><span id="st_free_heap">-- KB</span></div>
+<div class="row"><label>Min Heap:</label><span id="st_min_heap">-- KB</span></div>
+<div class="row"><label>Max Stack:</label><span id="st_max_stack">--%</span></div>
+</div>
 </div>
 <p style="margin-top:.3rem;font-size:.75rem">Scheduler: <span class="status-dot" id="dot_active"></span> <span id="sched_status">--</span> | Notmodus: <span class="status-dot" id="dot_emergency"></span> <span id="emergency_status">--</span> | Zeit: <span id="system_time">--</span></p>
 <div id="status_msg" class="status"></div>
@@ -352,6 +358,9 @@ document.getElementById('st_cost_week').textContent=d.cost_week.toFixed(2)+' €
 document.getElementById('st_cost_month').textContent=d.cost_month.toFixed(2)+' €';
 document.getElementById('st_time').textContent=d.time;
 document.getElementById('st_active').textContent=d.active?'AKTIV':'INAKTIV';
+document.getElementById('st_free_heap').textContent=(d.free_heap/1024).toFixed(1)+' KB';
+document.getElementById('st_min_heap').textContent=(d.min_free_heap/1024).toFixed(1)+' KB';
+document.getElementById('st_max_stack').textContent=d.max_stack_usage+'%';
 var dot=document.getElementById('dot_active');
 dot.className='status-dot '+(d.active?'dot-off':'dot-on');
 document.getElementById('sched_status').textContent=d.active?'AKTIV':'INAKTIV';

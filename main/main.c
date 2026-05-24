@@ -173,27 +173,38 @@ void app_main(void) {
     scheduler_init();
 
     // 6. Create FreeRTOS tasks
+    TaskHandle_t task_sensor_handle = NULL;
+    TaskHandle_t task_fan_handle = NULL;
+    TaskHandle_t task_scheduler_handle = NULL;
+    TaskHandle_t task_data_logger_handle = NULL;
+    TaskHandle_t task_reset_btn_handle = NULL;
+
     xTaskCreate(task_sensor, "sensor", TASK_STACK_SENSOR,
-                NULL, TASK_PRIO_SENSOR, NULL);
+                NULL, TASK_PRIO_SENSOR, &task_sensor_handle);
 
     xTaskCreate(task_fan, "fan", TASK_STACK_FAN,
-                NULL, TASK_PRIO_FAN, NULL);
+                NULL, TASK_PRIO_FAN, &task_fan_handle);
 
     xTaskCreate(task_scheduler, "scheduler", TASK_STACK_SCHEDULER,
-                NULL, TASK_PRIO_SCHEDULER, NULL);
+                NULL, TASK_PRIO_SCHEDULER, &task_scheduler_handle);
 
     xTaskCreate(task_data_logger, "data_logger", 4096,
-                NULL, 3, NULL);
+                NULL, 3, &task_data_logger_handle);
 
-    // 6.5. Initialize task monitor
+    // 6.5. Initialize task monitor with task handles
     task_monitor_init();
+    task_monitor_register_task("sensor", task_sensor_handle, TASK_STACK_SENSOR);
+    task_monitor_register_task("fan", task_fan_handle, TASK_STACK_FAN);
+    task_monitor_register_task("scheduler", task_scheduler_handle, TASK_STACK_SCHEDULER);
+    task_monitor_register_task("data_logger", task_data_logger_handle, 4096);
     task_monitor_start();
 
     // 5. Start OTA task
     ota_init();
 
     // 6. Start reset button monitoring task
-    xTaskCreate(reset_button_task, "reset_btn", 2048, NULL, 5, NULL);
+    xTaskCreate(reset_button_task, "reset_btn", 2048, NULL, 5, &task_reset_btn_handle);
+    task_monitor_register_task("reset_btn", task_reset_btn_handle, 2048);
 
     ESP_LOGI(TAG, "=== System Ready ===");
 }

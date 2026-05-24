@@ -2,6 +2,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 // Task-Statistik-Struktur
 typedef struct {
@@ -25,6 +27,9 @@ typedef struct {
 
 // Initialisierung
 void task_monitor_init(void);
+
+// Task für Stack-Überwachung registrieren
+void task_monitor_register_task(const char *name, TaskHandle_t handle, uint32_t stack_size);
 
 // Task starten
 void task_monitor_start(void);
