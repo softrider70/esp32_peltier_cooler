@@ -117,6 +117,7 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
         "\"auto_duty_countdown\":%d,\"auto_duty_step\":%d,"
         "\"energy_wh\":%.2f,\"energy_day\":%.2f,\"energy_week\":%.2f,\"energy_month\":%.2f,"
         "\"cost_total\":%.2f,\"cost_day\":%.2f,\"cost_week\":%.2f,\"cost_month\":%.2f,"
+        "\"free_heap\":%lu,\"min_free_heap\":%lu,"
         "\"max_stack_usage\":%d,"
         "\"build\":%d}",
         sd.temp_indoor, sd.temp_heatsink,
@@ -137,6 +138,7 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
         peltier_get_autoduty_countdown(), peltier_get_autoduty_step(),
         cfg->energy_wh, cfg->energy_day, cfg->energy_week, cfg->energy_month,
         cost_total, cost_day, cost_week, cost_month,
+        stats.free_heap, stats.min_free_heap,
         stats.max_stack_usage_pct,
         BUILD_NUMBER);
 
