@@ -155,13 +155,21 @@ static esp_err_t handler_api_tasks(httpd_req_t *req) {
     
     // Tasks durchlaufen
     for (uint32_t i = 0; i < stats.task_count; i++) {
+        // Stack-Usage in Prozent berechnen
+        uint8_t stack_usage_pct = 0;
+        if (stats.tasks[i].stack_size > 0) {
+            stack_usage_pct = (uint8_t)(((stats.tasks[i].stack_size - stats.tasks[i].stack_high_water) * 100) / stats.tasks[i].stack_size);
+        }
+        
         char task_buf[256];
         int task_len = snprintf(task_buf, sizeof(task_buf),
-            "%s{\"name\":\"%s\",\"cpu\":%lu,\"stack_free\":%u,\"cpu_warn\":%s,\"stack_warn\":%s}",
+            "%s{\"name\":\"%s\",\"cpu\":%lu,\"stack_free\":%u,\"stack_usage\":%u,\"stack_size\":%u,\"cpu_warn\":%s,\"stack_warn\":%s}",
             i > 0 ? "," : "",
             stats.tasks[i].name,
             stats.tasks[i].runtime_pct,
             stats.tasks[i].stack_high_water,
+            stack_usage_pct,
+            stats.tasks[i].stack_size,
             stats.tasks[i].cpu_warning ? "true" : "false",
             stats.tasks[i].stack_warning ? "true" : "false");
         
