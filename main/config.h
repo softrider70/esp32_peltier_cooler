@@ -1,7 +1,7 @@
 #pragma once
 
 // ===== Build Information =====
-#define BUILD_NUMBER        391     // Build counter - increment with each flash
+#define BUILD_NUMBER        392     // Build counter - increment with each flash
 
 // ===== GPIO Configuration (ESP32-D Board D2-D35) =====
 #define GPIO_FAN_PWM        5       // Noctua 4-pin PWM signal (D5/GPIO5)
@@ -94,6 +94,7 @@
 #define NVS_KEY_AUTO_DUTY_EN       "autoduty_en"
 #define NVS_KEY_AUTO_DUTY_DUTY     "autoduty_duty"
 #define NVS_KEY_AUTO_DUTY_CYCLE    "autoduty_cycle"
+#define NVS_KEY_MAX_STACK_USAGE    "max_stack_usage"
 
 // ===== Task Priorities =====
 #define TASK_PRIO_SENSOR     5

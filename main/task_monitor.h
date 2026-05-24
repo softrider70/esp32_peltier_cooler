@@ -20,6 +20,7 @@ typedef struct {
     uint32_t min_free_heap; // Minimaler freier Heap
     uint32_t task_count;    // Anzahl der Tasks
     task_stat_t tasks[16];  // Task-Statistiken (max 16 Tasks)
+    uint8_t max_stack_usage_pct;  // Maximaler Stack-Usage aller Tasks (in 5% Schritten)
 } system_stat_t;
 
 // Initialisierung

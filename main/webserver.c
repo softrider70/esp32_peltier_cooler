@@ -71,6 +71,7 @@ static esp_err_t handler_index(httpd_req_t *req) {
 static esp_err_t handler_api_status(httpd_req_t *req) {
     sensor_data_t sd = sensor_get_data();
     app_config_t *cfg = nvs_config_get();
+    system_stat_t stats = task_monitor_get_stats();
 
     char buf[1024];
     // Get current time
@@ -116,6 +117,7 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
         "\"auto_duty_countdown\":%d,\"auto_duty_step\":%d,"
         "\"energy_wh\":%.2f,\"energy_day\":%.2f,\"energy_week\":%.2f,\"energy_month\":%.2f,"
         "\"cost_total\":%.2f,\"cost_day\":%.2f,\"cost_week\":%.2f,\"cost_month\":%.2f,"
+        "\"max_stack_usage\":%d,"
         "\"build\":%d}",
         sd.temp_indoor, sd.temp_heatsink,
         sd.indoor_valid ? "true" : "false",
@@ -135,6 +137,7 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
         peltier_get_autoduty_countdown(), peltier_get_autoduty_step(),
         cfg->energy_wh, cfg->energy_day, cfg->energy_week, cfg->energy_month,
         cost_total, cost_day, cost_week, cost_month,
+        stats.max_stack_usage_pct,
         BUILD_NUMBER);
 
     httpd_resp_set_type(req, "application/json");
