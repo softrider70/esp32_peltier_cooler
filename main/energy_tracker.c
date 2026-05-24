@@ -2,6 +2,7 @@
 #include "config.h"
 #include "sensor.h"
 #include "nvs_config.h"
+#include "dsm_uploader.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,7 +15,7 @@
 
 static const char *TAG = "energy_tracker";
 
-// Ringbuffer für 10 Sitzungen
+// Ringbuffer für 50 Sitzungen
 static energy_session_t s_sessions[ENERGY_SESSIONS_MAX];
 static uint8_t s_write_index = 0;
 static uint16_t s_session_count = 0;  // Anzahl der gespeicherten Sitzungen
@@ -139,6 +140,9 @@ void energy_tracker_stop_session(void) {
     
     // In NVS speichern
     energy_tracker_save_to_nvs();
+    
+    // Asynchron zu DSM hochladen
+    dsm_upload_sessions_async();
 }
 
 void energy_tracker_update_energy(float pwm_duty_percent) {
@@ -173,9 +177,35 @@ bool energy_tracker_is_tracking(void) {
     return s_tracking_active;
 }
 
+// Hilfsfunktion: Sortiert Sessions nach timestamp (neueste zuerst)
+static void sort_sessions_by_timestamp(energy_session_t *sessions, uint16_t count) {
+    if (count <= 1) return;
+    
+    // Einfache Bubble-Sort (für kleine Arrays ausreichend)
+    for (uint16_t i = 0; i < count - 1; i++) {
+        for (uint16_t j = 0; j < count - i - 1; j++) {
+            if (sessions[j].timestamp < sessions[j + 1].timestamp) {
+                // Tauschen
+                energy_session_t temp = sessions[j];
+                sessions[j] = sessions[j + 1];
+                sessions[j + 1] = temp;
+            }
+        }
+    }
+}
+
 const energy_session_t* energy_tracker_get_sessions(uint16_t *count) {
+    // Temporäres Array für sortierte Sessions
+    static energy_session_t s_sorted_sessions[ENERGY_SESSIONS_MAX];
+    
+    // Kopiere Sessions in temporäres Array
+    memcpy(s_sorted_sessions, s_sessions, sizeof(s_sessions));
+    
+    // Sortiere nach timestamp (neueste zuerst)
+    sort_sessions_by_timestamp(s_sorted_sessions, s_session_count);
+    
     *count = s_session_count;
-    return s_sessions;
+    return s_sorted_sessions;
 }
 
 void energy_tracker_save_to_nvs(void) {

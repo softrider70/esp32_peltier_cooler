@@ -131,10 +131,6 @@ void app_main(void) {
     energy_tracker_init();
     ESP_LOGI(TAG, "Energy tracker initialized");
 
-    // 1.6. Initialize DSM uploader
-    dsm_uploader_init();
-    ESP_LOGI(TAG, "DSM uploader initialized");
-
     // 2. Initialize hardware
     sensor_init();
     fan_init();
@@ -193,6 +189,9 @@ void app_main(void) {
     // 6.5. Initialize task monitor
     task_monitor_init();
     task_monitor_start();
+
+    // 6.6. Initialize DSM uploader
+    dsm_uploader_init();
 
     // 5. Start OTA task
     ota_init();

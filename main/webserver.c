@@ -9,7 +9,6 @@
 #include "nvs_config.h"
 #include "scheduler.h"
 #include "ota.h"
-#include "dsm_uploader.h"
 #include "task_monitor.h"
 #include "energy_tracker.h"
 #include "esp_http_server.h"
@@ -26,18 +25,32 @@
 static const char *TAG = "webserver";
 static httpd_handle_t s_server = NULL;
 static TaskHandle_t s_dns_task = NULL;
+static TaskHandle_t s_log_task = NULL;
 
 // Log Ringpuffer (50 Einträge)
 #define LOG_BUFFER_SIZE 50
 static char s_log_buffer[LOG_BUFFER_SIZE][256] = {0};
 static int s_log_index = 0;
 static bool s_log_filled = false;
+static SemaphoreHandle_t s_log_mutex = NULL;
 
 // Embedded HTML files (linked via CMake EMBED_FILES)
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
 extern const uint8_t captive_html_start[] asm("_binary_captive_html_start");
 extern const uint8_t captive_html_end[]   asm("_binary_captive_html_end");
+
+// ===== Manuelle Log-Funktion (für Logging) =====
+void webserver_add_log(const char *log) {
+    if (s_log_mutex) {
+        xSemaphoreTake(s_log_mutex, portMAX_DELAY);
+        strncpy(s_log_buffer[s_log_index], log, sizeof(s_log_buffer[s_log_index]) - 1);
+        s_log_buffer[s_log_index][sizeof(s_log_buffer[s_log_index]) - 1] = '\0';
+        s_log_index = (s_log_index + 1) % LOG_BUFFER_SIZE;
+        if (s_log_index == 0) s_log_filled = true;
+        xSemaphoreGive(s_log_mutex);
+    }
+}
 
 // ===== Handlers =====
 
@@ -289,18 +302,26 @@ static esp_err_t handler_api_reset(httpd_req_t *req) {
 static esp_err_t handler_api_logs(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
 
-    char json[16384] = {0};
-    int pos = snprintf(json, sizeof(json), "{\"logs\":[");
+    // Heap statt Stack verwenden (16KB auf Stack = Stack Overflow)
+    char *json = malloc(4096);
+    if (!json) {
+        httpd_resp_sendstr(req, "{\"logs\":[\"memory error\"]}");
+        return ESP_OK;
+    }
+    int pos = snprintf(json, 4096, "{\"logs\":[");
 
     int start_idx = s_log_filled ? s_log_index : 0;
-    for (int i = 0; i < (s_log_filled ? LOG_BUFFER_SIZE : s_log_index); i++) {
+    int count = s_log_filled ? LOG_BUFFER_SIZE : s_log_index;
+    for (int i = 0; i < count; i++) {
         int idx = (start_idx + i) % LOG_BUFFER_SIZE;
-        if (i > 0) pos += snprintf(json + pos, sizeof(json) - pos, ",");
-        pos += snprintf(json + pos, sizeof(json) - pos, "\"%s\"", s_log_buffer[idx]);
+        if (i > 0) pos += snprintf(json + pos, 4096 - pos, ",");
+        pos += snprintf(json + pos, 4096 - pos, "\"%s\"", s_log_buffer[idx]);
+        if (pos >= 4000) break; // Buffer-Schutz
     }
 
-    snprintf(json + pos, sizeof(json) - pos, "]}");
+    snprintf(json + pos, 4096 - pos, "]}");
     httpd_resp_sendstr(req, json);
+    free(json);
     return ESP_OK;
 }
 
@@ -456,26 +477,9 @@ static esp_err_t handler_api_wifi_reset(httpd_req_t *req) {
 
 // ===== Energy Data Handler =====
 static esp_err_t handler_api_energy(httpd_req_t *req) {
-    ESP_LOGI(TAG, "Energy API called");
-    
-    // DSM-Daten herunterladen, falls verfügbar
-    if (dsm_uploader_is_enabled()) {
-        dsm_uploader_download();
-    }
-    
     uint16_t count = 0;
     const energy_session_t *sessions = energy_tracker_get_sessions(&count);
-    
-    ESP_LOGI(TAG, "Energy API: got %d local sessions", count);
-    
-    // DSM-Daten abrufen, falls verfügbar
-    const cJSON *dsm_sessions = NULL;
-    bool use_dsm_data = dsm_uploader_is_data_available();
-    if (use_dsm_data) {
-        dsm_sessions = dsm_uploader_get_sessions();
-        ESP_LOGI(TAG, "Energy API: DSM data available");
-    }
-    
+
     // Build JSON array (10KB buffer)
     char *json_buf = malloc(10240);
     if (!json_buf) {
@@ -488,38 +492,7 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
     
     bool first_session = true;
     
-    // DSM-Daten zuerst (falls verfügbar und chronologisch sortiert)
-    if (use_dsm_data && dsm_sessions) {
-        cJSON *session = dsm_sessions->child;
-        while (session) {
-            if (!first_session) {
-                pos += snprintf(json_buf + pos, 10240 - pos, ",");
-            }
-            
-            pos += snprintf(json_buf + pos, 10240 - pos,
-                "{\"timestamp\":%lu,\"datetime\":\"%s\",\"duration_min\":%d,\"duration_formatted\":\"%02lu:%02lu:00\",\"start_temp\":%.1f,\"end_temp\":%.1f,\"energy_wh\":%.2f,\"min_temp\":%.1f,\"max_temp\":%.1f,\"pwm_period\":%d,\"auto_duty_enabled\":%s,\"ad_cycle_measured\":%.1f,\"source\":\"dsm\"}",
-                (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "timestamp")),
-                cJSON_GetStringValue(cJSON_GetObjectItem(session, "datetime")),
-                (int)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "duration_min")),
-                (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "duration_min")) / 60,
-                (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "duration_min")) % 60,
-                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "start_temp")),
-                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "end_temp")),
-                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "energy_wh")),
-                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "min_temp")),
-                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "max_temp")),
-                (int)cJSON_GetNumberValue(cJSON_GetObjectItem(session, "pwm_period")),
-                cJSON_IsTrue(cJSON_GetObjectItem(session, "auto_duty_enabled")) ? "true" : "false",
-                cJSON_GetNumberValue(cJSON_GetObjectItem(session, "ad_cycle_measured")));
-            
-            first_session = false;
-            session = session->next;
-        }
-    }
-    
-    // Lokale Sessions danach (nur wenn keine DSM-Daten verfügbar)
-    if (!use_dsm_data) {
-    // Sessions durchlaufen
+    // Lokale Sessions durchlaufen
     for (int i = 0; i < count; i++) {
         // Check buffer space
         if (pos > 10000) break;  // Safety limit
@@ -556,10 +529,9 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
             
         first_session = false;
     }
-    }
 
     snprintf(json_buf + pos, 10240 - pos, "]}");
-    ESP_LOGI(TAG, "Energy API: sending JSON: %s", json_buf);
+    ESP_LOGI(TAG, "Energy API: sending JSON (total=%d sessions)", count);
     
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, json_buf, strlen(json_buf));
@@ -650,14 +622,20 @@ static void dns_task(void *pvParameters) {
 void webserver_init(void) {
     ESP_LOGI(TAG, "=== webserver_init() START ===");
     
-    // Log Handler registrieren
+    // Mutex für Log-Buffer erstellen
+    s_log_mutex = xSemaphoreCreateMutex();
+    if (!s_log_mutex) {
+        ESP_LOGE(TAG, "Failed to create log mutex");
+    }
+    
+    // Log Handler NICHT registrieren (blockiert main())
     ESP_LOGI(TAG, "Setting log handler...");
     esp_log_level_set("*", ESP_LOG_INFO);
     // esp_log_set_vprintf(log_handler);  // DEAKTIVIERT - blockiert!
 
     ESP_LOGI(TAG, "Creating HTTP server config...");
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 15;
+    config.max_uri_handlers = 16;
     config.uri_match_fn = httpd_uri_match_wildcard;
 
     ESP_LOGI(TAG, "Starting HTTP server...");
@@ -750,6 +728,9 @@ void webserver_init(void) {
     }
     
     ESP_LOGI(TAG, "=== webserver_init() COMPLETE ===");
+    
+    // Start-Log für /api/logs Endpunkt
+    webserver_add_log("System gestartet (Build 384)");
 }
 
 void webserver_start_captive_dns(void) {

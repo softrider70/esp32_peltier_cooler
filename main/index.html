@@ -141,7 +141,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 </tbody>
 </table>
 </div>
-<p style="font-size:.7rem;color:#888;margin-top:.5rem">10 neueste Sitzungen, neueste zuerst</p>
+<p style="font-size:.7rem;color:#888;margin-top:.5rem" id="energy_session_count">-- Sitzungen, neueste zuerst</p>
 <button type="button" onclick="clearEnergyData()" style="background:#e94560;color:#fff;border:none;padding:.5rem 1rem;border-radius:.3rem;cursor:pointer;font-size:.7rem;margin-top:.5rem">Lokale Verbrauchsdaten löschen (NVS)</button>
 </div>
 </div>
@@ -426,8 +426,11 @@ var tbody=document.getElementById('energy_table_body');
 tbody.innerHTML='';
 if(d.sessions.length===0){
 tbody.innerHTML='<tr><td colspan="9">Keine Sitzungen vorhanden</td></tr>';
+document.getElementById('energy_session_count').textContent='0 Sitzungen, neueste zuerst';
 return;
 }
+// Anzahl der Sessions aktualisieren
+document.getElementById('energy_session_count').textContent=d.sessions.length+' Sitzungen, neueste zuerst';
 // Datenquelle ermitteln
 var dataSource = 'local';
 if(d.sessions.length > 0 && d.sessions[0].source === 'dsm') {
@@ -449,7 +452,7 @@ document.querySelector('#tab-energy .card h2').appendChild(sourceHint);
 sourceHint.textContent = 'Datenquelle: ' + sourceText;
 d.sessions.forEach(function(session){
 var row=document.createElement('tr');
-var autoDutyText = session.auto_duty_enabled ? session.ad_cycle_measured.toFixed(1)+'%' : 'aus';
+var autoDutyText = session.auto_duty_enabled ? (session.ad_cycle_measured ? session.ad_cycle_measured.toFixed(1)+'%' : 'aus') : 'aus';
 row.innerHTML='<td>'+session.datetime+'</td><td>'+session.duration_formatted+'</td><td>'+session.start_temp.toFixed(1)+'°C</td><td>'+session.end_temp.toFixed(1)+'°C</td><td>'+session.min_temp.toFixed(1)+'°C</td><td>'+session.max_temp.toFixed(1)+'°C</td><td>'+session.energy_wh.toFixed(3)+' Wh</td><td>'+session.pwm_period+'s</td><td>'+autoDutyText+'</td>';
 tbody.appendChild(row);
 });

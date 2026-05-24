@@ -18,7 +18,7 @@ typedef struct {
 } energy_session_t;
 
 // Konfiguration
-#define ENERGY_SESSIONS_MAX 10   // 10 Sitzungen im Ringbuffer (NV Platz-Optimierung)
+#define ENERGY_SESSIONS_MAX 50   // 50 Sitzungen im Ringbuffer
 
 // Initialize energy tracker
 void energy_tracker_init(void);

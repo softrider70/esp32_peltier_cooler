@@ -1,32 +1,33 @@
 #pragma once
 
-#include <stdbool.h>
 #include <stdint.h>
-#include "cJSON.h"
+#include <stdbool.h>
 
-// DSM Konfiguration
-#define DSM_HOST        "192.168.1.10"
-#define DSM_PORT        8080
-#define DSM_ENDPOINT    "/espcooler_data/api.php"
-#define DSM_DEVICE_ID   "espcooler_001"
+// DSM-Konfiguration
+#define DSM_HOST "192.168.1.10"
+#define DSM_PORT 80
+#define DSM_UPLOAD_PATH "/api/energy/upload"
+#define DSM_DOWNLOAD_PATH "/api/energy/download"
+#define DSM_TIMEOUT_MS 10000  // 10 Sekunden Timeout
+#define DSM_MAX_RETRIES 3     // Maximale Wiederholungsversuche
 
-// DSM Uploader initialisieren
+// DSM-Uploader Status
+typedef enum {
+    DSM_STATUS_IDLE = 0,
+    DSM_STATUS_UPLOADING,
+    DSM_STATUS_SUCCESS,
+    DSM_STATUS_FAILED
+} dsm_status_t;
+
+// DSM-Uploader initialisieren
 void dsm_uploader_init(void);
 
-// Daten zur DSM hochladen (nach NVS-Save)
-void dsm_uploader_sync(void);
+// Energie-Sessions zu DSM hochladen (asynchron)
+// Wird beim Peltier-Ausschalten aufgerufen
+void dsm_upload_sessions_async(void);
 
-// DSM-Daten herunterladen
-void dsm_uploader_download(void);
+// DSM-Uploader Status abfragen
+dsm_status_t dsm_get_status(void);
 
-// DSM-Status prüfen
-bool dsm_uploader_is_enabled(void);
-
-// DSM-Daten verfügbar?
-bool dsm_uploader_is_data_available(void);
-
-// DSM-Daten abrufen (Sessions)
-const cJSON* dsm_uploader_get_sessions(void);
-
-// DSM-Daten abrufen (Stats)
-const cJSON* dsm_uploader_get_stats(void);
+// Manuelles Upload-Trigger (für Testing)
+void dsm_upload_trigger(void);
