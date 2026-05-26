@@ -399,6 +399,15 @@ document.getElementById('ring_buffer_hours').textContent=hours.toFixed(1);
 }
 
 function saveConfig(){
+var temp_on=parseFloat(document.getElementById('cfg_temp_on').value);
+var temp_off=parseFloat(document.getElementById('cfg_temp_off').value);
+
+// Validierung: Min muss kleiner als Max sein
+if(temp_off>=temp_on){
+showStatus('Fehler: Min Temp muss kleiner als Max Temp sein!','error');
+return;
+}
+
 var body='temp_on='+document.getElementById('cfg_temp_on').value
 +'&temp_off='+document.getElementById('cfg_temp_off').value
 +'&temp_max='+document.getElementById('cfg_temp_max').value

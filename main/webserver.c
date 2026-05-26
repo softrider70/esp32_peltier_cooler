@@ -212,6 +212,14 @@ static esp_err_t handler_api_config(httpd_req_t *req) {
         ESP_LOGI(TAG, "Config update: temp_peltier_off = %.1f", cfg->temp_peltier_off);
     }
     ESP_LOGI(TAG, "Before save: temp_on=%.1f, temp_off=%.1f", cfg->temp_peltier_on, cfg->temp_peltier_off);
+    
+    // Validierung: Min muss kleiner als Max sein
+    if (cfg->temp_peltier_off >= cfg->temp_peltier_on) {
+        ESP_LOGE(TAG, "Invalid config: temp_off (%.1f) must be less than temp_on (%.1f)", 
+                 cfg->temp_peltier_off, cfg->temp_peltier_on);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Min Temp must be less than Max Temp");
+        return ESP_FAIL;
+    }
     if (httpd_query_key_value(buf, "temp_max", value, sizeof(value)) == ESP_OK)
         cfg->temp_heatsink_max = strtof(value, NULL);
     if (httpd_query_key_value(buf, "temp_target", value, sizeof(value)) == ESP_OK)
