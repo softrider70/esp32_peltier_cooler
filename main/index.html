@@ -266,7 +266,7 @@ data:indoor,
 borderColor:'#ff6b6b',
 backgroundColor:'rgba(255,107,107,0.1)',
 tension:0.1,
-yAxisID:'y2'
+yAxisID:'y3'
 },
 {
 label:'Peltierblock (°C)',
@@ -308,10 +308,17 @@ position:'left',
 title:{display:true,text:'Lüfter / Peltier (%)'}
 },
 y2:{
-min:12,
-max:53,
+min:15,
+max:55,
 position:'right',
-title:{display:true,text:'Temperatur (°C)'},
+title:{display:true,text:'Peltierblock (°C)'},
+grid:{drawOnChartArea:false}
+},
+y3:{
+min:12,
+max:28,
+position:'right',
+title:{display:true,text:'Innenraum (°C)'},
 grid:{drawOnChartArea:false}
 }
 },
