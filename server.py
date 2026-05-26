@@ -182,11 +182,28 @@ class APIHandler(BaseHTTPRequestHandler):
             logger.error(f'POST Fehler von {self.client_address[0]}: {e}')
 
     def do_GET(self):
-        # GET: Daten abrufen
+        # GET: Daten abrufen oder firmware.bin servieren
         try:
             parsed = urlparse(self.path)
             params = parse_qs(parsed.query)
             action = params.get('action', [''])[0]
+
+            # OTA: firmware.bin servieren
+            if parsed.path == '/firmware.bin':
+                firmware_path = os.path.join(os.path.dirname(__file__), 'firmware.bin')
+                if os.path.exists(firmware_path):
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Length', str(os.path.getsize(firmware_path)))
+                    self.end_headers()
+                    with open(firmware_path, 'rb') as f:
+                        self.wfile.write(f.read())
+                    logger.info(f'firmware.bin gesendet an {self.client_address[0]}')
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    logger.warning(f'firmware.bin nicht gefunden von {self.client_address[0]}')
+                return
 
             # Leere action-Werte behandeln
             if not action or action == '':

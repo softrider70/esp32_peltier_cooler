@@ -240,13 +240,12 @@ console.error('No valid data points');
 return;
 }
 
-// Format labels as MM:SS relative to first point
-var firstTime=validData[0].timestamp;
+// Format labels as HH:MM (absolute time from Unix timestamp)
 var labels=validData.map(d=>{
-var relTime=d.timestamp-firstTime;
-var mins=Math.floor(relTime/60);
-var secs=relTime%60;
-return mins+':'+(secs<10?'0':'')+secs;
+var date=new Date(d.timestamp*1000);
+var hours=date.getHours();
+var mins=date.getMinutes();
+return hours+':'+(mins<10?'0':'')+mins;
 });
 
 var indoor=validData.map(d=>d.indoor);
