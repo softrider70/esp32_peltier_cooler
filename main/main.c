@@ -62,6 +62,7 @@ void reset_button_task(void *pvParameters) {
                     vTaskDelay(pdMS_TO_TICKS(100));
                 }
                 button_pressed = false;
+                press_count = 0;
             }
         } else {
             // Button released
@@ -69,49 +70,41 @@ void reset_button_task(void *pvParameters) {
                 uint64_t press_duration = current_time - press_start_time;
                 if (press_duration < RESET_BUTTON_HOLD_MS && press_duration >= 100) {
                     // Short press (100ms to 3s)
+                    // Reset counter if too long since last press
+                    if (press_count > 0 && (current_time - last_press_time >= 2000)) {
+                        press_count = 0;
+                    }
                     press_count++;
+                    last_press_time = current_time;
                     ESP_LOGI(TAG, "Reset button short press #%d (%llu ms)", press_count, press_duration);
                     
-                    // Prüfe auf 3x kurzer Druck innerhalb von 2 Sekunden
-                    if (current_time - last_press_time < 2000) {
-                        if (press_count >= 3) {
-                            // Notabschaltung: Lüfter 100% bei Peltier AN
-                            if (peltier_get_main_state()) {
-                                emergency_fan_active = !emergency_fan_active;
-                                if (emergency_fan_active) {
-                                    fan_set_duty(255);
-                                    ESP_LOGE(TAG, "EMERGENCY FAN ACTIVATED: Fan 100%% (Peltier ON)");
-                                } else {
-                                    ESP_LOGI(TAG, "EMERGENCY FAN DEACTIVATED: Normal operation");
-                                }
+                    if (press_count >= 3) {
+                        // 3x Druck: Notfall-Lüfter Toggle
+                        if (peltier_get_main_state()) {
+                            emergency_fan_active = !emergency_fan_active;
+                            fan_set_emergency(emergency_fan_active);
+                            if (emergency_fan_active) {
+                                ESP_LOGE(TAG, "EMERGENCY FAN ACTIVATED: Fan 100%% (Peltier ON)");
                             } else {
-                                ESP_LOGW(TAG, "Emergency fan ignored: Peltier is OFF");
+                                ESP_LOGI(TAG, "EMERGENCY FAN DEACTIVATED: Normal operation");
                             }
-                            press_count = 0;
+                        } else {
+                            ESP_LOGW(TAG, "Emergency fan ignored: Peltier is OFF");
                         }
-                    } else {
-                        // Zu lange zwischen den Drücken → Counter zurücksetzen
-                        press_count = 1;
-                    }
-                    last_press_time = current_time;
-                    
-                    if (press_count == 1) {
-                        // Erster kurzer Druck → ESP32 reset nach kurzer Verzögerung (wenn nicht 3x)
-                        // Aber wir warten erst mal auf weitere Drücke
-                        vTaskDelay(pdMS_TO_TICKS(500));
-                        if (press_count == 1) {
-                            // Nur 1x Druck → ESP32 reset
-                            ESP_LOGW(TAG, "Reset button single press → restarting ESP32");
-                            esp_restart();
-                        }
+                        press_count = 0;
                     }
                 }
                 button_pressed = false;
             }
         }
 
-        // Counter zurücksetzen wenn zu lange kein Druck
-        if (current_time - last_press_time > 2000 && press_count > 0) {
+        // Single press: reset ESP32 after 2s timeout (no further presses)
+        if (press_count == 1 && !button_pressed && (current_time - last_press_time >= 2000)) {
+            ESP_LOGW(TAG, "Reset button single press → restarting ESP32");
+            esp_restart();
+        }
+        // Counter zurücksetzen wenn zu lange kein Druck (und kein single-press reset)
+        else if (current_time - last_press_time > 2000 && press_count > 0) {
             press_count = 0;
         }
 
@@ -136,20 +129,15 @@ void app_main(void) {
     peltier_init();
     ESP_LOGI(TAG, "Hardware initialized");
 
-    // 2.1. Enable PWM if configured
-    app_config_t *cfg_pwm = nvs_config_get();
+    // 2.1. Enable PWM
     peltier_pwm_enable(true);  // PWM immer aktivieren
     
-    // Auto-Duty nur starten, wenn in Config aktiviert
-    ESP_LOGI(TAG, "Auto-Duty config check: auto_duty_en=%s", cfg_pwm->auto_duty_en ? "true" : "false");
-    if (cfg_pwm->auto_duty_en) {
-        peltier_autoduty_start();
-        ESP_LOGI(TAG, "Auto-Duty enabled in config, started");
-    } else {
-        // Sicherstellen dass Auto-Duty deaktiviert ist (Hotfix)
-        peltier_autoduty_stop();
-        ESP_LOGI(TAG, "Auto-Duty disabled in config, forced stop");
-    }
+    // Auto-Duty wird NICHT hier gestartet — sensor.c startet es
+    // sobald ein valider Indoor-Sensorwert vorliegt UND der Scheduler aktiv ist.
+    // So wird sichergestellt, dass die Referenz-Temperatur korrekt ist.
+    app_config_t *cfg_pwm = nvs_config_get();
+    ESP_LOGI(TAG, "Auto-Duty config: auto_duty_en=%s (start deferred to sensor task)",
+             cfg_pwm->auto_duty_en ? "true" : "false");
 
     // 2.5. Initialize data logger (ring buffer)
     data_logger_init();

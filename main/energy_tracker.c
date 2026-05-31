@@ -59,8 +59,9 @@ void energy_tracker_start_session(void) {
     }
     
     s_tracking_active = true;
+    s_start_uptime = (uint32_t)(esp_timer_get_time() / 1000000ULL);
     
-    // Versuche NTP-Zeit zu verwenden, fallback auf Uptime
+    // Versuche NTP-Zeit zu verwenden
     time_t now = 0;
     struct tm timeinfo = {0};
     time(&now);
@@ -69,13 +70,11 @@ void energy_tracker_start_session(void) {
     if (timeinfo.tm_year >= (2020 - 1900)) {
         // NTP-Zeit verfügbar - verwende Unix-Timestamp
         s_start_time = (uint32_t)now;
-        s_start_uptime = (uint32_t)(esp_timer_get_time() / 1000000ULL);
-        ESP_LOGI(TAG, "Session started: time=%lu (NTP), start_temp=%.1f°C", s_start_time, s_start_temp);
+        ESP_LOGI(TAG, "Session started: time=%lu (NTP)", s_start_time);
     } else {
-        // Keine NTP-Zeit - verwende Uptime als Fallback
-        s_start_time = (uint32_t)(esp_timer_get_time() / 1000000ULL);
-        s_start_uptime = s_start_time;
-        ESP_LOGW(TAG, "Session started: time=%lu (Uptime, no NTP), start_temp=%.1f°C", s_start_time, s_start_temp);
+        // Keine NTP-Zeit - Timestamp wird beim Stop nachberechnet
+        s_start_time = 0;
+        ESP_LOGW(TAG, "Session started: no NTP yet, timestamp deferred");
     }
     
     s_energy_accumulated = 0.0f;
@@ -97,6 +96,25 @@ void energy_tracker_stop_session(void) {
     uint32_t duration_sec = end_time - s_start_uptime;  // Korrekte Dauer-Berechnung mit Uptime
     uint16_t duration_min = (uint16_t)(duration_sec / 60);
     
+    // Timestamp nachberechnen wenn beim Start kein NTP verfügbar war
+    if (s_start_time == 0) {
+        time_t now = 0;
+        struct tm timeinfo = {0};
+        time(&now);
+        localtime_r(&now, &timeinfo);
+        
+        if (timeinfo.tm_year >= (2020 - 1900)) {
+            // NTP jetzt verfügbar — Start-Timestamp rückrechnen
+            s_start_time = (uint32_t)now - duration_sec;
+        } else {
+            // Immer noch kein NTP — Session ohne gültigen Timestamp verwerfen
+            s_tracking_active = false;
+            s_energy_accumulated = 0.0f;
+            ESP_LOGW(TAG, "Session discarded: no NTP timestamp available");
+            return;
+        }
+    }
+    
     // End-Temperatur speichern und Min/Max aktualisieren
     sensor_data_t sd = sensor_get_data();
     float end_temp = sd.indoor_valid ? sd.temp_indoor : 0.0f;
@@ -117,8 +135,8 @@ void energy_tracker_stop_session(void) {
         .start_temp = (int16_t)(s_start_temp * 10.0f),  // 0.1°C Schritte ohne Rundung
         .end_temp = (int16_t)(end_temp * 10.0f),        // 0.1°C Schritte ohne Rundung
         .energy_wh = (uint16_t)(s_energy_accumulated * 100.0f),  // 0.01Wh Schritte ohne Rundung
-        .min_temp = (int16_t)(s_max_temp * 10.0f),      // Max als Min speichern (getauscht)
-        .max_temp = (int16_t)(s_min_temp * 10.0f),      // Min als Max speichern (getauscht)
+        .min_temp = (int16_t)(s_min_temp * 10.0f),      // Minimum-Temperatur der Session
+        .max_temp = (int16_t)(s_max_temp * 10.0f),      // Maximum-Temperatur der Session
         .pwm_period = cfg->peltier_pwm_period,
         .auto_duty_enabled = cfg->auto_duty_en,
         .auto_duty_cycle = (uint8_t)s_ad_cycle_measured  // Gemessener AD-Cycle
@@ -132,10 +150,11 @@ void energy_tracker_stop_session(void) {
     }
     
     s_tracking_active = false;
-    s_energy_accumulated = 0.0f;
     
     ESP_LOGI(TAG, "Session stopped: duration=%dmin, start=%.1f°C, end=%.1f°C, min=%.1f°C, max=%.1f°C, energy=%.3fWh",
              duration_min, s_start_temp, end_temp, s_min_temp, s_max_temp, s_energy_accumulated);
+    
+    s_energy_accumulated = 0.0f;
     
     // In NVS speichern
     energy_tracker_save_to_nvs();
@@ -194,13 +213,19 @@ const energy_session_t* energy_tracker_get_sessions(uint16_t *count) {
     // Temporäres Array für sortierte Sessions
     static energy_session_t s_sorted_sessions[ENERGY_SESSIONS_MAX];
     
-    // Kopiere Sessions in temporäres Array
-    memcpy(s_sorted_sessions, s_sessions, sizeof(s_sessions));
+    // Nur valide Sessions (timestamp > 0) in das sortierte Array kopieren
+    uint16_t valid_count = 0;
+    for (int i = 0; i < ENERGY_SESSIONS_MAX; i++) {
+        if (s_sessions[i].timestamp > 0) {
+            s_sorted_sessions[valid_count] = s_sessions[i];
+            valid_count++;
+        }
+    }
     
     // Sortiere nach timestamp (neueste zuerst)
-    sort_sessions_by_timestamp(s_sorted_sessions, s_session_count);
+    sort_sessions_by_timestamp(s_sorted_sessions, valid_count);
     
-    *count = s_session_count;
+    *count = valid_count;
     return s_sorted_sessions;
 }
 
@@ -310,10 +335,13 @@ void energy_tracker_load_from_nvs(void) {
     // Prüfen ob die geladenen Sessions gültige Timestamps haben
     int valid_sessions = 0;
     for (int i = 0; i < ENERGY_SESSIONS_MAX; i++) {
-        if (s_sessions[i].timestamp >= 1600000000 && s_sessions[i].timestamp <= 2200000000) { // Plausible Zeit 2020-2039
+        if (s_sessions[i].timestamp > 0 && s_sessions[i].duration_min > 0) {
+            // Session hat Daten (Timestamp und Dauer vorhanden)
             valid_sessions++;
+        } else if (s_sessions[i].timestamp == 0) {
+            // Leerer Slot — OK, überspringen
         } else {
-            // Ungültige Session zurücksetzen
+            // Ungültige Session (timestamp gesetzt aber duration=0 → nicht abgeschlossen)
             memset(&s_sessions[i], 0, sizeof(energy_session_t));
         }
     }

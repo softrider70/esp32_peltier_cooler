@@ -8,6 +8,7 @@
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include <string.h>
 #include <time.h>
 
@@ -18,11 +19,13 @@ static data_point_t s_ring_buffer[DATA_POINTS_MAX];
 static volatile uint16_t s_ring_index = 0;  // Current write position
 static volatile bool s_initialized = false;
 static volatile uint32_t s_log_interval_ms = DATA_LOGGER_INTERVAL_MS;  // Configurable interval
+static SemaphoreHandle_t s_logger_mutex = NULL;
 
 void data_logger_init(void) {
     // Clear ring buffer
     memset(s_ring_buffer, 0, sizeof(s_ring_buffer));
     s_ring_index = 0;
+    s_logger_mutex = xSemaphoreCreateMutex();
     s_initialized = true;
     
     ESP_LOGI(TAG, "Data logger initialized: %d points, %d KB RAM", 
@@ -62,11 +65,13 @@ void task_data_logger(void *pvParameters) {
             .peltier_on = peltier_on
         };
         
-        // Write to ring buffer
+        // Write to ring buffer (protected)
+        if (s_logger_mutex) xSemaphoreTake(s_logger_mutex, portMAX_DELAY);
         s_ring_buffer[s_ring_index] = point;
         
         // Increment index with wrap-around
         s_ring_index = (s_ring_index + 1) % DATA_POINTS_MAX;
+        if (s_logger_mutex) xSemaphoreGive(s_logger_mutex);
         
         ESP_LOGD(TAG, "Logged: t_ind=%.1f, t_heat=%.1f, fan=%u, peltier=%d (index=%u)",
                  point.temp_indoor, point.temp_heatsink, point.fan_duty, 
@@ -80,21 +85,29 @@ const data_point_t* data_logger_get_data(uint16_t *count) {
     // Statischer Puffer für sortierte Daten
     static data_point_t s_sorted_buffer[DATA_POINTS_MAX];
     
+    if (s_logger_mutex) xSemaphoreTake(s_logger_mutex, portMAX_DELAY);
     // Daten chronologisch sortieren: von s_ring_index bis Ende, dann von Anfang bis s_ring_index-1
+    uint16_t idx = s_ring_index;
     for (int i = 0; i < DATA_POINTS_MAX; i++) {
-        int src_index = (s_ring_index + i) % DATA_POINTS_MAX;
+        int src_index = (idx + i) % DATA_POINTS_MAX;
         s_sorted_buffer[i] = s_ring_buffer[src_index];
     }
+    if (s_logger_mutex) xSemaphoreGive(s_logger_mutex);
     
     *count = DATA_POINTS_MAX;
     return s_sorted_buffer;
 }
 
 data_point_t data_logger_get_latest(void) {
+    data_point_t result;
+    if (s_logger_mutex) xSemaphoreTake(s_logger_mutex, portMAX_DELAY);
     if (s_ring_index == 0) {
-        return s_ring_buffer[DATA_POINTS_MAX - 1];
+        result = s_ring_buffer[DATA_POINTS_MAX - 1];
+    } else {
+        result = s_ring_buffer[s_ring_index - 1];
     }
-    return s_ring_buffer[s_ring_index - 1];
+    if (s_logger_mutex) xSemaphoreGive(s_logger_mutex);
+    return result;
 }
 
 void data_logger_set_interval(uint32_t interval_ms) {

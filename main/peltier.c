@@ -25,25 +25,33 @@ static bool s_autoduty_enabled = false;
 static esp_timer_handle_t s_autoduty_timer = NULL;
 static float s_autoduty_temp_ref = 0.0f;  // Temperatur-Referenz am Zyklusstart
 static uint8_t s_autoduty_duty = 0;       // Aktueller Duty-Wert (0-100%)
-static uint8_t s_autoduty_step = 6;       // Step-Wert (wird auf 1 oder 6 gesetzt)
+static uint8_t s_autoduty_step = 3;       // Step-Wert (Basis=3, wird dynamisch angepasst)
 static uint8_t s_autoduty_constant_counter = 0;  // Zähler für konstante Temperatur (2 Zyklen)
 static uint64_t s_autoduty_cycle_us = 0;  // Zyklusdauer in Mikrosekunden
 static int64_t s_autoduty_last_callback_us = 0;  // Zeitpunkt des letzten Callbacks
 static uint32_t s_autoduty_callback_count = 0;  // Callback-Zähler für Test
 
 // PWM Timer Callback: GPIO ein
-static void IRAM_ATTR pwm_on_callback(void* arg) {
+static void pwm_on_callback(void* arg) {
     if (!s_main_state || !s_pwm_enabled) {
         gpio_set_level(GPIO_PELTIER, 0);
         s_is_on = false;
-        return;
+        return;  // Timer chain stops here — will be restarted by peltier_set_main_state
+    }
+
+    // Safety: minimum period 1 second to prevent tight-loop
+    if (s_pwm_period_us < 1000000) {
+        s_pwm_period_us = 1000000;
     }
 
     gpio_set_level(GPIO_PELTIER, 1);
     s_is_on = true;
 
-    // Timer für GPIO aus starten
+    // Timer für GPIO aus starten (ensure on_time < period)
     uint64_t on_time_us = (s_pwm_period_us * s_pwm_duty) / 100;
+    if (on_time_us >= s_pwm_period_us) {
+        on_time_us = s_pwm_period_us - 1000;  // Safety: mindestens 1ms off-time
+    }
     esp_timer_start_once(s_pwm_timer_off, on_time_us);
 
     // Nächsten Zyklus starten
@@ -51,7 +59,7 @@ static void IRAM_ATTR pwm_on_callback(void* arg) {
 }
 
 // PWM Timer Callback: GPIO aus
-static void IRAM_ATTR pwm_off_callback(void* arg) {
+static void pwm_off_callback(void* arg) {
     gpio_set_level(GPIO_PELTIER, 0);
     s_is_on = false;
 }
@@ -67,8 +75,6 @@ static void autoduty_callback(void* arg) {
     // Zeitpunkt des Callbacks speichern
     s_autoduty_last_callback_us = esp_timer_get_time();
 
-    ESP_LOGI(TAG, "Auto-Duty callback: duty=%u, step=%u, temp_ref=%.1f", s_autoduty_duty, s_autoduty_step, s_autoduty_temp_ref);
-
     sensor_data_t sd = sensor_get_data();
     if (!sd.indoor_valid) {
         ESP_LOGW(TAG, "Auto-Duty: Indoor sensor invalid, skipping");
@@ -77,37 +83,51 @@ static void autoduty_callback(void* arg) {
 
     float temp_diff = sd.temp_indoor - s_autoduty_temp_ref;
 
-    ESP_LOGI(TAG, "Auto-Duty: temp_indoor=%.1f, temp_diff=%.2f", sd.temp_indoor, temp_diff);
+    ESP_LOGI(TAG, "Auto-Duty CB#%lu: duty=%u, step=%u, temp_ref=%.2f, temp_now=%.2f, diff=%.2f",
+             s_autoduty_callback_count, s_autoduty_duty, s_autoduty_step, s_autoduty_temp_ref, sd.temp_indoor, temp_diff);
 
-    // Regellogik
-    if (temp_diff < 0) {
-        // Temperatur sinkt → duty - step, step auf 1 setzen (weniger aggressiv reduzieren)
-        s_autoduty_duty -= s_autoduty_step;
-        s_autoduty_step = 1;  // Auf 1 setzen für sanfte Reduktion
-        s_autoduty_constant_counter = 0;
-        ESP_LOGI(TAG, "Auto-Duty: Temp falling, duty decreased to %u, step=1", s_autoduty_duty);
-    } else if (temp_diff > 0.1f) {
-        // Temperatur steigt → duty + step, step auf 6 setzen, step verdoppeln
-        s_autoduty_constant_counter++;
-        if (s_autoduty_constant_counter >= 2) {
-            s_autoduty_duty += s_autoduty_step;
-            s_autoduty_step = 6;  // Auf 6 setzen für schnellere Kühlung
-            // Step verdoppeln (max 32)
-            if (s_autoduty_step < 32) {
-                s_autoduty_step <<= 1;
-            }
-            s_autoduty_constant_counter = 0;
-            ESP_LOGI(TAG, "Auto-Duty: Temp rising, duty increased to %u, step=%u", s_autoduty_duty, s_autoduty_step);
+    // Regellogik (int16_t für sichere Arithmetik ohne Underflow)
+    int16_t new_duty = (int16_t)s_autoduty_duty;
+
+    if (temp_diff < -0.05f) {
+        // Temperatur sinkt → Kühlung reduzieren (duty senken)
+        new_duty -= s_autoduty_step;
+        // Step für Reduktion verkleinern (sanft reduzieren)
+        if (s_autoduty_step > 1) {
+            s_autoduty_step = s_autoduty_step / 2;
+            if (s_autoduty_step < 1) s_autoduty_step = 1;
         }
-    } else {
-        // Temperatur im Zielbereich (-0.0 bis +0.1°C) → duty konstant halten
         s_autoduty_constant_counter = 0;
-        ESP_LOGI(TAG, "Auto-Duty: Temp in target range, duty constant at %u", s_autoduty_duty);
+        ESP_LOGI(TAG, "Auto-Duty: Temp FALLING (%.2f), duty %u → %d, next step=%u",
+                 temp_diff, s_autoduty_duty, new_duty, s_autoduty_step);
+
+    } else if (temp_diff > 0.1f) {
+        // Temperatur steigt → Kühlung erhöhen (duty steigern), sofort reagieren
+        new_duty += s_autoduty_step;
+        // Step progressiv verdoppeln (max 24) für schnellere Reaktion
+        if (s_autoduty_step < 24) {
+            s_autoduty_step = s_autoduty_step * 2;
+        }
+        s_autoduty_constant_counter = 0;
+        ESP_LOGI(TAG, "Auto-Duty: Temp RISING (%.2f), duty %u → %d, next step=%u",
+                 temp_diff, s_autoduty_duty, new_duty, s_autoduty_step);
+
+    } else {
+        // Temperatur im Zielbereich (-0.05 bis +0.1°C) → duty stabil halten
+        s_autoduty_constant_counter++;
+        // Nach 3 stabilen Zyklen step auf Basis zurücksetzen
+        if (s_autoduty_constant_counter >= 3) {
+            s_autoduty_step = 3;  // Basis-Step für nächste Abweichung
+            s_autoduty_constant_counter = 0;
+        }
+        ESP_LOGI(TAG, "Auto-Duty: Temp STABLE (%.2f), duty=%d, stable_count=%u",
+                 temp_diff, new_duty, s_autoduty_constant_counter);
     }
 
-    // Grenzen prüfen (duty: 0-100%)
-    if (s_autoduty_duty > 100) s_autoduty_duty = 100;
-    if (s_autoduty_duty < 1) s_autoduty_duty = 1;  // Untere Grenze hinzugefügt
+    // Grenzen prüfen (duty: 1-100%)
+    if (new_duty > 100) new_duty = 100;
+    if (new_duty < 1) new_duty = 1;
+    s_autoduty_duty = (uint8_t)new_duty;
 
     // Duty anwenden
     peltier_set_duty(s_autoduty_duty);
@@ -156,7 +176,10 @@ void peltier_init(void) {
 
 void peltier_on(void) {
     if (s_pwm_enabled) {
-        // PWM aktiv → über Hauptzustand steuern
+        // PWM aktiv → main_state auf true setzen, Timer-Chain wird von set_main_state gehandelt
+        if (!s_main_state) {
+            peltier_set_main_state(true);
+        }
         return;
     }
     gpio_set_level(GPIO_PELTIER, 1);
@@ -164,9 +187,13 @@ void peltier_on(void) {
 }
 
 void peltier_off(void) {
-    // PWM deaktivieren und GPIO sofort ausschalten
-    s_pwm_enabled = false;
+    // GPIO sofort ausschalten, PWM-Modus bleibt erhalten
     s_main_state = false;
+    // PWM Timer stoppen (aber s_pwm_enabled bleibt true für Neustart)
+    if (s_pwm_enabled) {
+        esp_timer_stop(s_pwm_timer_on);
+        esp_timer_stop(s_pwm_timer_off);
+    }
     gpio_set_level(GPIO_PELTIER, 0);
     s_is_on = false;
 }
@@ -192,6 +219,15 @@ void peltier_set_main_state(bool state) {
             s_is_on = false;
             ESP_LOGI(TAG, "Main state OFF, PWM stopped");
         }
+    } else {
+        // Non-PWM Modus: GPIO direkt schalten
+        if (state && !old_state) {
+            gpio_set_level(GPIO_PELTIER, 1);
+            s_is_on = true;
+        } else if (!state && old_state) {
+            gpio_set_level(GPIO_PELTIER, 0);
+            s_is_on = false;
+        }
     }
 }
 
@@ -207,7 +243,10 @@ void peltier_pwm_enable(bool enable) {
         // Konfiguration aus NVS laden
         app_config_t *cfg = nvs_config_get();
         s_pwm_period_us = cfg->peltier_pwm_period * 1000000;  // Sekunden zu Mikrosekunden
+        if (s_pwm_period_us < 1000000) s_pwm_period_us = 1000000;  // Minimum 1 second
         s_pwm_duty = cfg->peltier_pwm_duty;
+        if (s_pwm_duty < 1) s_pwm_duty = 1;
+        if (s_pwm_duty > 100) s_pwm_duty = 100;
         ESP_LOGI(TAG, "PWM enabled: period=%llu us, duty=%u%%", s_pwm_period_us, s_pwm_duty);
     } else {
         // PWM stoppen
@@ -250,7 +289,7 @@ void peltier_autoduty_start(void) {
     // Aktuellen PWM Duty übernehmen, nicht den gespeicherten AD Duty
     s_autoduty_duty = peltier_get_duty();
     s_autoduty_cycle_us = cfg->auto_duty_cycle * 1000000;  // Sekunden zu Mikrosekunden
-    s_autoduty_step = 6;  // Basis-Step-Wert für schnellere Kühlung
+    s_autoduty_step = 3;  // Basis-Step-Wert
     s_autoduty_constant_counter = 0;
     
     if (sd.indoor_valid) {
@@ -289,7 +328,7 @@ void peltier_autoduty_start_with_temp(float temp_indoor) {
     // Aktuellen PWM Duty übernehmen, nicht den gespeicherten AD Duty
     s_autoduty_duty = peltier_get_duty();
     s_autoduty_cycle_us = cfg->auto_duty_cycle * 1000000;  // Sekunden zu Mikrosekunden
-    s_autoduty_step = 6;  // Basis-Step-Wert für schnellere Kühlung
+    s_autoduty_step = 3;  // Basis-Step-Wert
     s_autoduty_constant_counter = 0;
     s_autoduty_temp_ref = temp_indoor;  // Übergebene Temperatur verwenden
     s_autoduty_last_callback_us = esp_timer_get_time();  // Initialer Zeitpunkt
@@ -313,11 +352,16 @@ void peltier_autoduty_start_with_temp(float temp_indoor) {
 }
 
 void peltier_autoduty_stop(void) {
+    if (!s_autoduty_enabled && s_autoduty_timer == NULL) {
+        return;  // Already stopped, avoid double-free
+    }
     s_autoduty_enabled = false;
     s_autoduty_last_callback_us = 0;  // Zeitpunkt zurücksetzen
-    esp_timer_stop(s_autoduty_timer);
-    esp_timer_delete(s_autoduty_timer);
-    s_autoduty_timer = NULL;
+    if (s_autoduty_timer != NULL) {
+        esp_timer_stop(s_autoduty_timer);
+        esp_timer_delete(s_autoduty_timer);
+        s_autoduty_timer = NULL;
+    }
     ESP_LOGI(TAG, "Auto-Duty stopped and timer deleted");
 }
 
@@ -325,7 +369,7 @@ void peltier_autoduty_update_cycle(uint16_t cycle_seconds) {
     s_autoduty_cycle_us = cycle_seconds * 1000000;  // Sekunden zu Mikrosekunden
     
     // Timer neu starten, falls Auto-Duty aktiv ist
-    if (s_autoduty_enabled) {
+    if (s_autoduty_enabled && s_autoduty_timer != NULL) {
         esp_timer_stop(s_autoduty_timer);
         esp_timer_start_periodic(s_autoduty_timer, s_autoduty_cycle_us);
         ESP_LOGI(TAG, "Auto-Duty cycle updated to %llu us", s_autoduty_cycle_us);

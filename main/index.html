@@ -391,10 +391,10 @@ document.getElementById('cfg_peltier_pwm_period').value=d.peltier_pwm_period;
 document.getElementById('cfg_peltier_pwm_duty').value=d.peltier_pwm_duty;
 document.getElementById('cfg_auto_duty_en').checked=d.auto_duty_en;
 document.getElementById('cfg_auto_duty_cycle').value=d.auto_duty_cycle;
-// Load schedule values
+// Load schedule values (convert minutes to hours)
 for(var i=0;i<7;i++){
-document.getElementById('sched_'+i+'_on').value=d.sched_on[i];
-document.getElementById('sched_'+i+'_off').value=d.sched_off[i];
+document.getElementById('sched_'+i+'_on').value=d.sched_on[i]/60;
+document.getElementById('sched_'+i+'_off').value=d.sched_off[i]/60;
 }
 window.configLoaded=true;
 }
@@ -435,8 +435,13 @@ fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/x-www-fo
 }
 
 function startOta(){
-fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'url=http://192.168.1.191:8080/firmware.bin'})
-.then(r=>r.json()).then(d=>{showStatus('OTA gestartet!','success');pollOta()}).catch(e=>{showStatus('Fehler: '+e,'error')});
+console.log('OTA Button clicked');
+var btn=document.querySelector('button[onclick="startOta()"]');
+btn.disabled=true;
+btn.textContent='Lädt...';
+fetch('/api/ota',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-API-Key':'cooler-admin'},body:'url=http://192.168.1.191:8080/firmware.bin'})
+.then(r=>r.json()).then(d=>{console.log('OTA response:',d);showStatus('OTA gestartet!','success');pollOta()})
+.catch(e=>{console.error('OTA error:',e);showStatus('Fehler: '+e,'error');btn.disabled=false;btn.textContent='Firmware Update'});
 }
 
 function saveGraphToNVS(){
@@ -514,8 +519,8 @@ fetch('/api/wifi/reset',{method:'POST'})
 }
 
 function factoryReset(){
-if(confirm('Wirklich Factory Reset durchführen? Alle Einstellungen werden gelöscht!')){
-fetch('/api/factory_reset',{method:'POST'})
+if(confirm('Wirklich Factory Reset durchführen?\n\n⚠️ Alle Einstellungen werden gelöscht!\n⚠️ WLAN-Zugangsdaten werden entfernt!\nDer ESP32 startet dann in den AP-Modus.')){
+fetch('/api/factory_reset',{method:'POST',headers:{'X-API-Key':'cooler-admin'}})
 .then(r=>r.json()).then(d=>{showStatus(d.msg,'ok');setTimeout(()=>location.reload(),2000)})
 .catch(e=>{showStatus('Fehler: '+e,'error')});
 }
@@ -523,7 +528,7 @@ fetch('/api/factory_reset',{method:'POST'})
 
 function systemReset(){
 if(!confirm('Wirklich ESP32 neustarten?'))return;
-fetch('/api/reset',{method:'POST'})
+fetch('/api/reset',{method:'POST',headers:{'X-API-Key':'cooler-admin'}})
 .then(r=>r.json()).then(d=>{showStatus('Neustart gestartet...','success')})
 .catch(e=>{showStatus('Fehler: '+e,'error')});
 }

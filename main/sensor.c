@@ -315,7 +315,17 @@ void task_sensor(void *pvParameters) {
                     } else {
                         ESP_LOGW(TAG, "Sensor valid (%.1f°C) and scheduler active but config DISABLED, Auto-Duty not started", new_data.temp_indoor);
                     }
-                } else if (!s_autoduty_started && new_data.indoor_valid) {
+                }
+                // Auto-Duty Neustart: wurde gestoppt (Emergency/Safety) aber Bedingungen sind wieder erfüllt
+                else if (s_autoduty_started && new_data.indoor_valid && scheduler_is_active()
+                         && !peltier_autoduty_is_enabled()) {
+                    app_config_t *cfg = nvs_config_get();
+                    if (cfg->auto_duty_en) {
+                        ESP_LOGI(TAG, "Auto-Duty was stopped externally, restarting (%.1f°C)", new_data.temp_indoor);
+                        peltier_autoduty_start_with_temp(new_data.temp_indoor);
+                    }
+                }
+                else if (!s_autoduty_started && new_data.indoor_valid) {
                     ESP_LOGW(TAG, "Sensor valid (%.1f°C) but scheduler inactive, Auto-Duty not started", new_data.temp_indoor);
                 } else if (!s_autoduty_started) {
                     ESP_LOGW(TAG, "Sensor not valid yet, Auto-Duty not started");

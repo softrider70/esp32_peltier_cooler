@@ -19,6 +19,7 @@ static const char *TAG = "fan";
 static uint8_t s_current_duty = 0;
 static bool s_was_active = false;  // Track previous active state for NVS save
 static bool s_peltier_main_was_on = false;  // Track Peltier main state for NVS save
+static volatile bool s_emergency_fan = false;  // Emergency fan override (3x button press)
 
 // ===== Energy Consumption Tracking =====
 static uint32_t s_peltier_run_time_sec = 0;  // Total Peltier run time in seconds
@@ -35,6 +36,7 @@ static volatile uint32_t s_tacho_interrupts = 0;  // Total interrupt count for d
 static uint16_t s_current_rpm = 0;
 static uint64_t s_last_rpm_time = 0;
 static volatile uint64_t s_last_pulse_time = 0;
+static portMUX_TYPE s_tacho_spinlock = portMUX_INITIALIZER_UNLOCKED;
 #define TACHO_PULSES_PER_REV 2  // Standard Noctua: 2 pulses per revolution
 #define RPM_UPDATE_INTERVAL_MS 1000  // Update RPM every second
 #define TACHO_DEBOUNCE_US 100  // 100us debounce to filter noise
@@ -42,12 +44,14 @@ static volatile uint64_t s_last_pulse_time = 0;
 
 // Tacho interrupt handler with debounce
 static void IRAM_ATTR tacho_isr_handler(void* arg) {
+    portENTER_CRITICAL_ISR(&s_tacho_spinlock);
     s_tacho_interrupts++;
     uint64_t now = esp_timer_get_time();
     if (now - s_last_pulse_time > TACHO_DEBOUNCE_US) {
         s_tacho_pulses++;
         s_last_pulse_time = now;
     }
+    portEXIT_CRITICAL_ISR(&s_tacho_spinlock);
 }
 
 void fan_init(void) {
@@ -84,7 +88,10 @@ void fan_init(void) {
         .intr_type = GPIO_INTR_ANYEDGE,  // Trigger on both edges
     };
     gpio_config(&io_conf);
-    gpio_install_isr_service(0);
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Failed to install ISR service: %s", esp_err_to_name(isr_err));
+    }
     gpio_isr_handler_add(GPIO_FAN_TACHO, tacho_isr_handler, NULL);
     ESP_LOGI(TAG, "Tacho interrupt installed on GPIO %d", GPIO_FAN_TACHO);
 
@@ -112,8 +119,20 @@ uint16_t fan_get_rpm(void) {
     return s_current_rpm;
 }
 
+void fan_set_emergency(bool active) {
+    s_emergency_fan = active;
+    if (active) {
+        fan_set_duty(255);
+    }
+}
+
+bool fan_get_emergency(void) {
+    return s_emergency_fan;
+}
+
 // Aktualisiere Tages-/Wochen-/Monats-Statistiken basierend auf Datum
 static void update_energy_stats(float energy_increment) {
+    nvs_config_lock();
     app_config_t *cfg = nvs_config_get();
     
     // Hole aktuelle Zeit
@@ -175,6 +194,7 @@ static void update_energy_stats(float energy_increment) {
     cfg->energy_week += energy_increment;
     cfg->energy_month += energy_increment;
     cfg->last_date = current_date;
+    nvs_config_unlock();
 }
 
 void task_fan(void *pvParameters) {
@@ -192,9 +212,11 @@ void task_fan(void *pvParameters) {
 #if TACHO_ENABLED
         uint64_t current_time = esp_timer_get_time() / 1000;  // milliseconds
         if (current_time - s_last_rpm_time >= RPM_UPDATE_INTERVAL_MS) {
+            portENTER_CRITICAL(&s_tacho_spinlock);
             uint32_t pulses = s_tacho_pulses;
-            s_tacho_pulses = 0;  // Reset counter
-            s_tacho_interrupts = 0;  // Reset interrupt counter
+            s_tacho_pulses = 0;
+            s_tacho_interrupts = 0;
+            portEXIT_CRITICAL(&s_tacho_spinlock);
             uint64_t time_diff_ms = current_time - s_last_rpm_time;
             s_last_rpm_time = current_time;
 
@@ -294,7 +316,7 @@ void task_fan(void *pvParameters) {
             ESP_LOGW(TAG, "Peltier: indoor sensor invalid");
         }
 
-        // Hauptzustand an peltier-Modul übergeben (für Anzeige)
+        // Hauptzustand an peltier-Modul übergeben (steuert PWM-Timer-Chain)
         peltier_set_main_state(peltier_main_state);
 
         // ---- Energy Tracker Session-Tracking ----
@@ -311,20 +333,14 @@ void task_fan(void *pvParameters) {
             energy_tracker_update_energy(peltier_get_duty());
         }
 
-        // ---- Hardware-Steuerung: direkt AN/AUS ----
-        if (peltier_main_state) {
-            peltier_on();
-        } else {
-            peltier_off();
-        }
-
         // ---- Energy Consumption Calculation ----
         if (peltier_main_state) {
             s_peltier_run_time_sec++;  // Increment run time
         }
 
         // Calculate energy increment for this interval (1 second)
-        float energy_increment = (1.0f / 3600.0f) * PELTIER_POWER;  // Wh per second
+        float current_duty_pct = (float)peltier_get_duty();
+        float energy_increment = (1.0f / 3600.0f) * PELTIER_POWER * (current_duty_pct / 100.0f);  // Wh per second, scaled by duty
         if (peltier_main_state) {
             update_energy_stats(energy_increment);  // Update stats only when Peltier is on
         }
@@ -416,6 +432,17 @@ void task_fan(void *pvParameters) {
             fan_output *= 1.1f;
         }
 #endif
+
+        // Emergency fan override: keep at 100% regardless of calculation
+        // Auto-reset emergency when Peltier is off (no need for cooling override)
+        if (s_emergency_fan) {
+            if (peltier_main_state) {
+                fan_output = 255.0f;
+            } else {
+                s_emergency_fan = false;
+                ESP_LOGI(TAG, "Emergency fan auto-reset: Peltier is OFF");
+            }
+        }
 
         fan_set_duty((uint8_t)fan_output);
 

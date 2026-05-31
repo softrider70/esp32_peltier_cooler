@@ -34,8 +34,13 @@ typedef struct {
 // Initialize NVS and load config (or set defaults)
 void nvs_config_init(void);
 
-// Get pointer to current runtime config (thread-safe read)
+// Get pointer to current runtime config
+// For thread-safe access, wrap read/write in nvs_config_lock()/nvs_config_unlock()
 app_config_t* nvs_config_get(void);
+
+// Lock/unlock config mutex for thread-safe multi-field access
+void nvs_config_lock(void);
+void nvs_config_unlock(void);
 
 // Save current config to NVS
 void nvs_config_save(void);

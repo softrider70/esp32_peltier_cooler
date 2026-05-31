@@ -52,6 +52,24 @@ void webserver_add_log(const char *log) {
     }
 }
 
+// ===== Authentication helper for dangerous endpoints =====
+// Requires header "X-API-Key: cooler-admin" for OTA/reset/factory-reset
+#define API_KEY "cooler-admin"
+static bool check_api_key(httpd_req_t *req) {
+    char key_buf[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-API-Key", key_buf, sizeof(key_buf)) != ESP_OK) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_sendstr(req, "{\"error\":\"Missing X-API-Key header\"}");
+        return false;
+    }
+    if (strcmp(key_buf, API_KEY) != 0) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_sendstr(req, "{\"error\":\"Invalid API key\"}");
+        return false;
+    }
+    return true;
+}
+
 // ===== Handlers =====
 
 static esp_err_t handler_index(httpd_req_t *req) {
@@ -73,7 +91,11 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
     app_config_t *cfg = nvs_config_get();
     system_stat_t stats = task_monitor_get_stats();
 
-    char buf[1024];
+    char *buf = malloc(2048);
+    if (!buf) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+        return ESP_FAIL;
+    }
     // Get current time
     char time_str[32] = "No time";
     bool time_synced = false;
@@ -101,7 +123,7 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
     uint8_t current_duty = peltier_get_duty();
     float current_power = PELTIER_POWER * (current_duty / 100.0f);
 
-    int len = snprintf(buf, sizeof(buf),
+    int len = snprintf(buf, 2048,
         "{\"indoor\":%.1f,\"heatsink\":%.1f,"
         "\"indoor_valid\":%s,\"heatsink_valid\":%s,"
         "\"fan_duty\":%d,\"fan_rpm\":%d,\"peltier_on\":%s,"
@@ -129,8 +151,8 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
         time_synced ? "true" : "false", time_str,
         cfg->temp_peltier_on, cfg->temp_peltier_off,
         cfg->temp_heatsink_max, cfg->temp_heatsink_target,
-        cfg->sched_on[0]/60, cfg->sched_on[1]/60, cfg->sched_on[2]/60, cfg->sched_on[3]/60, cfg->sched_on[4]/60, cfg->sched_on[5]/60, cfg->sched_on[6]/60,
-        cfg->sched_off[0]/60, cfg->sched_off[1]/60, cfg->sched_off[2]/60, cfg->sched_off[3]/60, cfg->sched_off[4]/60, cfg->sched_off[5]/60, cfg->sched_off[6]/60,
+        cfg->sched_on[0], cfg->sched_on[1], cfg->sched_on[2], cfg->sched_on[3], cfg->sched_on[4], cfg->sched_on[5], cfg->sched_on[6],
+        cfg->sched_off[0], cfg->sched_off[1], cfg->sched_off[2], cfg->sched_off[3], cfg->sched_off[4], cfg->sched_off[5], cfg->sched_off[6],
         wifi_is_connected() ? "STA" : "AP",
         interval_sec, duration_hours,
         cfg->peltier_pwm_period, peltier_get_duty(), current_power,  // Aktuelle Leistung
@@ -144,6 +166,7 @@ static esp_err_t handler_api_status(httpd_req_t *req) {
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, buf, len);
+    free(buf);
     return ESP_OK;
 }
 
@@ -203,27 +226,40 @@ static esp_err_t handler_api_config(httpd_req_t *req) {
 
     char value[65];
 
+    // Parse temp values into locals first, validate, then write to config
+    float new_temp_on = cfg->temp_peltier_on;
+    float new_temp_off = cfg->temp_peltier_off;
+
     if (httpd_query_key_value(buf, "temp_on", value, sizeof(value)) == ESP_OK) {
-        cfg->temp_peltier_on = strtof(value, NULL);
-        ESP_LOGI(TAG, "Config update: temp_peltier_on = %.1f", cfg->temp_peltier_on);
+        float v = strtof(value, NULL);
+        if (v >= 0.0f && v <= 50.0f) new_temp_on = v;
+        ESP_LOGI(TAG, "Config update: temp_peltier_on = %.1f", new_temp_on);
     }
     if (httpd_query_key_value(buf, "temp_off", value, sizeof(value)) == ESP_OK) {
-        cfg->temp_peltier_off = strtof(value, NULL);
-        ESP_LOGI(TAG, "Config update: temp_peltier_off = %.1f", cfg->temp_peltier_off);
+        float v = strtof(value, NULL);
+        if (v >= 0.0f && v <= 50.0f) new_temp_off = v;
+        ESP_LOGI(TAG, "Config update: temp_peltier_off = %.1f", new_temp_off);
     }
-    ESP_LOGI(TAG, "Before save: temp_on=%.1f, temp_off=%.1f", cfg->temp_peltier_on, cfg->temp_peltier_off);
+    ESP_LOGI(TAG, "Before save: temp_on=%.1f, temp_off=%.1f", new_temp_on, new_temp_off);
     
     // Validierung: Min muss kleiner als Max sein
-    if (cfg->temp_peltier_off >= cfg->temp_peltier_on) {
+    if (new_temp_off >= new_temp_on) {
         ESP_LOGE(TAG, "Invalid config: temp_off (%.1f) must be less than temp_on (%.1f)", 
-                 cfg->temp_peltier_off, cfg->temp_peltier_on);
+                 new_temp_off, new_temp_on);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Min Temp must be less than Max Temp");
         return ESP_FAIL;
     }
-    if (httpd_query_key_value(buf, "temp_max", value, sizeof(value)) == ESP_OK)
-        cfg->temp_heatsink_max = strtof(value, NULL);
-    if (httpd_query_key_value(buf, "temp_target", value, sizeof(value)) == ESP_OK)
-        cfg->temp_heatsink_target = strtof(value, NULL);
+    // Validation passed — commit to config
+    cfg->temp_peltier_on = new_temp_on;
+    cfg->temp_peltier_off = new_temp_off;
+    if (httpd_query_key_value(buf, "temp_max", value, sizeof(value)) == ESP_OK) {
+        float v = strtof(value, NULL);
+        if (v >= 30.0f && v <= 80.0f) cfg->temp_heatsink_max = v;
+    }
+    if (httpd_query_key_value(buf, "temp_target", value, sizeof(value)) == ESP_OK) {
+        float v = strtof(value, NULL);
+        if (v >= 20.0f && v <= 70.0f) cfg->temp_heatsink_target = v;
+    }
     if (httpd_query_key_value(buf, "data_log_interval", value, sizeof(value)) == ESP_OK) {
         cfg->data_log_interval = (uint16_t)atoi(value);
         ESP_LOGI(TAG, "Config update: data_log_interval = %u seconds (raw: %s)", cfg->data_log_interval, value);
@@ -233,13 +269,15 @@ static esp_err_t handler_api_config(httpd_req_t *req) {
 
     // Peltier PWM Parameter
     if (httpd_query_key_value(buf, "peltier_pwm_period", value, sizeof(value)) == ESP_OK) {
-        cfg->peltier_pwm_period = (uint16_t)atoi(value);
+        int v = atoi(value);
+        if (v >= 1 && v <= 60) cfg->peltier_pwm_period = (uint16_t)v;
         ESP_LOGI(TAG, "Config update: peltier_pwm_period = %u seconds (raw: %s)", cfg->peltier_pwm_period, value);
     } else {
         ESP_LOGI(TAG, "Config update: peltier_pwm_period not in request");
     }
     if (httpd_query_key_value(buf, "peltier_pwm_duty", value, sizeof(value)) == ESP_OK) {
-        cfg->peltier_pwm_duty = (uint8_t)atoi(value);
+        int v = atoi(value);
+        if (v >= 1 && v <= 100) cfg->peltier_pwm_duty = (uint8_t)v;
         ESP_LOGI(TAG, "Config update: peltier_pwm_duty = %u%% (raw: %s)", cfg->peltier_pwm_duty, value);
     } else {
         ESP_LOGI(TAG, "Config update: peltier_pwm_duty not in request");
@@ -258,7 +296,8 @@ static esp_err_t handler_api_config(httpd_req_t *req) {
         }
     }
     if (httpd_query_key_value(buf, "auto_duty_cycle", value, sizeof(value)) == ESP_OK) {
-        cfg->auto_duty_cycle = (uint16_t)atoi(value);
+        int v = atoi(value);
+        if (v >= 1 && v <= 3600) cfg->auto_duty_cycle = (uint16_t)v;
         ESP_LOGI(TAG, "Config update: auto_duty_cycle = %u seconds", cfg->auto_duty_cycle);
         // Auto-Duty Cycle zur Laufzeit aktualisieren
         peltier_autoduty_update_cycle(cfg->auto_duty_cycle);
@@ -283,8 +322,13 @@ static esp_err_t handler_api_config(httpd_req_t *req) {
 
     nvs_config_save();
 
-    // PWM-Duty lokal aktualisieren
-    peltier_set_duty(cfg->peltier_pwm_duty);
+    // PWM-Duty lokal aktualisieren (nur wenn Auto-Duty NICHT aktiv)
+    if (!peltier_autoduty_is_enabled()) {
+        peltier_set_duty(cfg->peltier_pwm_duty);
+    }
+
+    // PWM-Period Änderung zur Laufzeit übernehmen
+    peltier_pwm_enable(true);
 
     ESP_LOGI(TAG, "After save: temp_on=%.1f, temp_off=%.1f", cfg->temp_peltier_on, cfg->temp_peltier_off);
 
@@ -302,6 +346,7 @@ static esp_err_t handler_api_nvs_save(httpd_req_t *req) {
 }
 
 static esp_err_t handler_api_factory_reset(httpd_req_t *req) {
+    if (!check_api_key(req)) return ESP_OK;
     ESP_LOGW(TAG, "Factory reset triggered via web");
     nvs_config_factory_reset();
     httpd_resp_set_type(req, "application/json");
@@ -312,6 +357,7 @@ static esp_err_t handler_api_factory_reset(httpd_req_t *req) {
 }
 
 static esp_err_t handler_api_reset(httpd_req_t *req) {
+    if (!check_api_key(req)) return ESP_OK;
     ESP_LOGW(TAG, "System reset triggered via web");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, "{\"status\":\"ok\",\"msg\":\"ESP32 restarting\"}");
@@ -324,23 +370,33 @@ static esp_err_t handler_api_logs(httpd_req_t *req) {
     httpd_resp_set_type(req, "application/json");
 
     // Heap statt Stack verwenden (16KB auf Stack = Stack Overflow)
-    char *json = malloc(4096);
+    char *json = malloc(8192);
     if (!json) {
         httpd_resp_sendstr(req, "{\"logs\":[\"memory error\"]}");
         return ESP_OK;
     }
-    int pos = snprintf(json, 4096, "{\"logs\":[");
+    int pos = snprintf(json, 8192, "{\"logs\":[");
 
     int start_idx = s_log_filled ? s_log_index : 0;
     int count = s_log_filled ? LOG_BUFFER_SIZE : s_log_index;
     for (int i = 0; i < count; i++) {
         int idx = (start_idx + i) % LOG_BUFFER_SIZE;
-        if (i > 0) pos += snprintf(json + pos, 4096 - pos, ",");
-        pos += snprintf(json + pos, 4096 - pos, "\"%s\"", s_log_buffer[idx]);
-        if (pos >= 4000) break; // Buffer-Schutz
+        if (i > 0) pos += snprintf(json + pos, 8192 - pos, ",");
+        // Escape JSON special characters
+        pos += snprintf(json + pos, 8192 - pos, "\"");
+        for (int c = 0; s_log_buffer[idx][c] != '\0' && pos < 8000; c++) {
+            char ch = s_log_buffer[idx][c];
+            if (ch == '"') { pos += snprintf(json + pos, 8192 - pos, "\\\""); }
+            else if (ch == '\\') { pos += snprintf(json + pos, 8192 - pos, "\\\\"); }
+            else if (ch == '\n') { pos += snprintf(json + pos, 8192 - pos, "\\n"); }
+            else if (ch == '\r') { pos += snprintf(json + pos, 8192 - pos, "\\r"); }
+            else { json[pos++] = ch; json[pos] = '\0'; }
+        }
+        pos += snprintf(json + pos, 8192 - pos, "\"");
+        if (pos >= 8000) break; // Buffer-Schutz
     }
 
-    snprintf(json + pos, 4096 - pos, "]}");
+    snprintf(json + pos, 8192 - pos, "]}");
     httpd_resp_sendstr(req, json);
     free(json);
     return ESP_OK;
@@ -381,6 +437,7 @@ static esp_err_t handler_api_wifi(httpd_req_t *req) {
 // ===== OTA Handlers =====
 
 static esp_err_t handler_api_ota(httpd_req_t *req) {
+    if (!check_api_key(req)) return ESP_OK;
     char buf[300];
     int received = httpd_req_recv(req, buf, sizeof(buf) - 1);
     if (received <= 0) {
@@ -515,6 +572,9 @@ static esp_err_t handler_api_energy(httpd_req_t *req) {
     
     // Lokale Sessions durchlaufen
     for (int i = 0; i < count; i++) {
+        // Skip invalid entries (timestamp 0 = empty slot)
+        if (sessions[i].timestamp == 0) continue;
+        
         // Check buffer space
         if (pos > 10000) break;  // Safety limit
         

@@ -3,10 +3,13 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include <string.h>
 
 static const char *TAG = "nvs_config";
 static app_config_t s_config;
+static SemaphoreHandle_t s_config_mutex = NULL;
 
 static void load_defaults(void) {
     memset(&s_config, 0, sizeof(s_config));
@@ -52,6 +55,10 @@ void nvs_config_init(void) {
         ESP_LOGW(TAG, "NVS new version found - NOT erasing, attempting to read");
         // Don't erase - try to read existing data
     }
+
+    // Create config mutex
+    s_config_mutex = xSemaphoreCreateMutex();
+    configASSERT(s_config_mutex);
 
     load_defaults();
 
@@ -176,6 +183,14 @@ void nvs_config_init(void) {
 
 app_config_t* nvs_config_get(void) {
     return &s_config;
+}
+
+void nvs_config_lock(void) {
+    if (s_config_mutex) xSemaphoreTake(s_config_mutex, portMAX_DELAY);
+}
+
+void nvs_config_unlock(void) {
+    if (s_config_mutex) xSemaphoreGive(s_config_mutex);
 }
 
 void nvs_config_save(void) {
